@@ -16,6 +16,8 @@ const RESPONSE_TIMEOUT = 30000;
 const VIEWPORT = { width: 1000, height: 700 };
 const DRAG_STEP_DURATION = 100;
 const SELECTED_TEXT = "SHADOW_SELECTED";
+const PAGE_SELECTED_TEXT = "LIGHT_BEFORE";
+const PAGE_UNSELECTED_TEXT = "LIGHT_AFTER";
 const UNSELECTED_TEXTS = ["LIGHT_BEFORE", "LIGHT_AFTER", "SHADOW_FIRST", "SHADOW_LAST", "SLOTTED", "OUTER_FIRST", "OUTER_LAST"];
 const SHADOW_DECLARATION = /color:\s*rgb\(0,\s*128,\s*0\)/;
 const MODES = [
@@ -67,6 +69,61 @@ export async function run({ session, fixtures, test }) {
 			return marksCount ? marksCount + " elements still carry the selection mark, the next save of a selection would include them" : undefined;
 		});
 	}
+
+	// A selection that starts in the page and ends inside a shadow root, as when the last thing
+	// selected is a date drawn by a <relative-time> element (a file list on GitHub). The two ends are
+	// in two trees, which a Range cannot hold: Firefox answers with a collapsed range at the end,
+	// inside the shadow root, and only getComposedRanges() tells the two ends. Nothing was taken for
+	// selected. The end is now moved after the host of the shadow root, so the page is saved from
+	// the start of the selection to that element, whole.
+	for (const [mode, label] of MODES) {
+		await test("a selection from the page into " + label + " is saved", async () => {
+			clearDownloads(session.downloadDir);
+			const context = await session.openTab(fixtures.url("shadow-selection.html?mode=" + mode));
+			await session.setViewport(context, VIEWPORT.width, VIEWPORT.height);
+			const selectedText = await selectFromPageToTarget(session, context);
+			// Firefox reports only the part inside the shadow root here, Chromium only the part outside
+			if (!selectedText.trim()) {
+				return "the drag selected nothing";
+			}
+			await session.dispatch("save-selected-content", { expectResponse: true, responseTimeout: RESPONSE_TIMEOUT });
+			const content = readSavedPage(await waitForDownload(session.downloadDir));
+			if (!content.includes(PAGE_SELECTED_TEXT)) {
+				return "the text selected in the page is not in the saved page";
+			}
+			if (!content.includes(SELECTED_TEXT)) {
+				return "the text selected in the shadow root is not in the saved page";
+			}
+			return content.includes(PAGE_UNSELECTED_TEXT) ? "the text after the selection was saved" : undefined;
+		});
+	}
+}
+
+// Drags from the first paragraph of the page to the middle of the paragraph the fixture exposes,
+// inside the shadow root.
+async function selectFromPageToTarget(session, context) {
+	const startRect = JSON.parse(await session.evaluate(context, "JSON.stringify(document.querySelector(\"p\").getBoundingClientRect())"));
+	const endRect = JSON.parse(await session.evaluate(context, "JSON.stringify(window.targetElement.getBoundingClientRect())"));
+	const startX = Math.round(startRect.left) + 1;
+	const startY = Math.round(startRect.top + startRect.height / 2);
+	const endX = Math.round(endRect.left) + 60;
+	const endY = Math.round(endRect.top + endRect.height / 2);
+	await session.session.send("input.performActions", {
+		context,
+		actions: [{
+			type: "pointer",
+			id: "mouse",
+			parameters: { pointerType: "mouse" },
+			actions: [
+				{ type: "pointerMove", x: startX, y: startY },
+				{ type: "pointerDown", button: 0 },
+				{ type: "pointerMove", x: startX + 30, y: Math.round((startY + endY) / 2), duration: DRAG_STEP_DURATION },
+				{ type: "pointerMove", x: endX, y: endY, duration: DRAG_STEP_DURATION },
+				{ type: "pointerUp", button: 0 }
+			]
+		}]
+	});
+	return session.evaluate(context, "getSelection().toString()");
 }
 
 // Drags across the paragraph the fixture exposes, and returns what the page then reports as
