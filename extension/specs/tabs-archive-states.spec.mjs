@@ -94,34 +94,45 @@ export async function run({ session, fixtures, test }) {
 			}
 		});
 
-		// A browser short of memory unloads the tabs in the background. Chromium loads such a tab
-		// again when SingleFile runs its scripts in it, and the tab is saved like the others.
+		// A browser short of memory unloads the tabs in the background, and Firefox restores the
+		// tabs of the previous session unloaded. Chromium loads such a tab again when SingleFile
+		// runs its scripts in it, and the tab is saved like the others.
 		//
-		// Chromium only: Firefox runs no script in an unloaded tab, which is reported as a tab that
-		// could not be saved (SingleFile#2062). Loading it again from the extension is not possible
-		// yet: in Firefox 161, tabs.reload leaves such a tab on about:blank.
-		if (session.browserName == "chromium") {
-			await test("a tab unloaded by the browser is saved", async () => {
-				const unloadedTab = await session.openTab(fixtures.titledURL(UNLOADED_TITLE));
-				openedTabs.push(unloadedTab);
-				await session.activate(secondTab);
-				try {
-					const state = await discardTab(session, UNLOADED_TITLE);
-					if (state != "discarded") {
-						return "the tab could not be unloaded: " + state;
-					}
-					// reading the state opened a page of the extension, which was closed
-					await session.activate(secondTab);
-					const savedPath = await saveTabs(session, "save-all-tabs-in-archive");
-					const manifest = JSON.parse(readEntry(readFileSync(savedPath), PAGES_ENTRY));
-					const titles = manifest.pages.map(page => page.title);
-					return titles.includes(UNLOADED_TITLE) ? undefined : "the unloaded tab is not in the archive, which holds " + JSON.stringify(titles);
-				} finally {
-					// a discarded tab is a new tab to Chromium, the context no longer closes it
-					await session.closeTabsShowing(encodeURIComponent(UNLOADED_TITLE));
+		// Firefox runs no script in an unloaded tab and has no API to load it (SingleFile#2062).
+		// SingleFile saves a copy of the tab, made in the background with tabs.duplicate, and
+		// closes the copy: the tab of the user is left unloaded, as it was.
+		await test("a tab unloaded by the browser is saved", async () => {
+			const unloadedTab = await session.openTab(fixtures.titledURL(UNLOADED_TITLE));
+			openedTabs.push(unloadedTab);
+			await session.activate(secondTab);
+			try {
+				const state = await discardTab(session, UNLOADED_TITLE, secondTab);
+				if (state != "discarded") {
+					return "the tab could not be unloaded: " + state;
 				}
-			});
-		}
+				const savedPath = await saveTabs(session, "save-all-tabs-in-archive");
+				const manifest = JSON.parse(readEntry(readFileSync(savedPath), PAGES_ENTRY));
+				const titles = manifest.pages.map(page => page.title);
+				if (!titles.includes(UNLOADED_TITLE)) {
+					return "the unloaded tab is not in the archive, which holds " + JSON.stringify(titles);
+				}
+				if (session.browserName == "firefox") {
+					const states = await waitFor(() => readTabStates(session, UNLOADED_TITLE, secondTab), tabs => Boolean(tabs && tabs.length == 1));
+					if (!states || states.length != 1) {
+						return "expected the copy of the tab to be closed, the tabs showing the page are " + JSON.stringify(states);
+					}
+					if (!states[0].discarded) {
+						return "the tab of the user was loaded: " + JSON.stringify(states);
+					}
+					if (await session.evaluate(secondTab, VISIBILITY) != VISIBLE) {
+						return "the tab in front changed";
+					}
+				}
+			} finally {
+				// a discarded tab is a new tab to Chromium, the context no longer closes it
+				await session.closeTabsShowing(encodeURIComponent(UNLOADED_TITLE));
+			}
+		});
 
 		// The address of a page saved with SingleFile is in the comment at the top of its file.
 		// Opened from the disk, such a page was recorded in the archive under the file:// address
@@ -170,8 +181,10 @@ async function readErrors(session, contexts) {
 }
 
 // Ask the browser to unload the tab showing the given page, from a page of the extension, and
-// tell what the browser says of the tab afterwards.
-async function discardTab(session, pageTitle) {
+// tell what the browser says of the tab afterwards. The given tab is brought to the front before
+// the page of the extension is closed: Firefox selects a neighbour of a closed tab in front, and
+// selecting the unloaded tab loads it.
+async function discardTab(session, pageTitle, frontTab) {
 	const context = await session.openTab(session.singlefileURL(PENDINGS_PAGE));
 	const api = session.browserName == "firefox" ? "browser" : "chrome";
 	const findTab = "(await " + api + ".tabs.query({})).find(tab => tab.url && tab.url.includes(" + JSON.stringify(encodeURIComponent(pageTitle)) + "))";
@@ -179,8 +192,20 @@ async function discardTab(session, pageTitle) {
 		"if (!tab) { return \"no tab\"; } await " + api + ".tabs.discard(tab.id); " +
 		"const discardedTab = " + findTab + "; " +
 		"return discardedTab ? (discardedTab.discarded ? \"discarded\" : \"not discarded\") : \"no tab after the discard\"; })()");
+	await session.activate(frontTab);
 	await session.closeTab(context);
 	return state;
+}
+
+// Tell what the browser says of the tabs showing the given page, from a page of the extension.
+async function readTabStates(session, pageTitle, frontTab) {
+	const context = await session.openTab(session.singlefileURL(PENDINGS_PAGE));
+	const api = session.browserName == "firefox" ? "browser" : "chrome";
+	const states = await session.evaluate(context, "(async () => JSON.stringify((await " + api + ".tabs.query({})).filter(tab => tab.url && tab.url.includes(" +
+		JSON.stringify(encodeURIComponent(pageTitle)) + ")).map(tab => ({ discarded: tab.discarded, active: tab.active }))))()");
+	await session.activate(frontTab);
+	await session.closeTab(context);
+	return JSON.parse(states);
 }
 
 // Close the pages the earlier specs left open, which SingleFile could save.
