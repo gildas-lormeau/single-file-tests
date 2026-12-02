@@ -28,6 +28,8 @@ const THIRD_PAGE_PREFIX = "pages/3/";
 const PAGES_ENTRY = "sfz-pages.json";
 const ERROR_BAR_TAGNAME = "singlefile-error-bar";
 const ERROR_BAR_TEXT = `(() => { const bar = document.querySelector("${ERROR_BAR_TAGNAME}"); return bar && bar.shadowRoot ? bar.shadowRoot.textContent : ""; })()`;
+// the message alone: the text of the shadow root starts with the style sheet of the bar
+const ERROR_BAR_MESSAGE = `(() => { const bar = document.querySelector("${ERROR_BAR_TAGNAME}"); const text = bar && bar.shadowRoot && bar.shadowRoot.querySelector(".text"); return text ? text.textContent : ""; })()`;
 const NO_GROUP_TEXT = "not in a tab group";
 const ACTION = "save-tab-group-in-archive";
 const ADD_ACTION = "add-tab-group-to-archive";
@@ -142,6 +144,9 @@ export async function run({ session, fixtures, test }) {
 			await session.evaluate(builderTab, "browser.runtime.sendMessage({ method: \"archive.clear\" }).then(() => \"\")");
 			await session.activate(lastTab);
 			await session.dispatch(ADD_ACTION);
+			// read after the action is sent, so that it changes nothing to what the action finds,
+			// and kept for the message of a failure
+			const activeTitle = await readActiveTitle(session, api, control);
 			const expected = [FIRST_TITLE, LAST_TITLE].join("\n");
 			const readTitles = async () => {
 				const context = await session.openTab(session.singlefileURL(ARCHIVE_PAGE));
@@ -153,7 +158,13 @@ export async function run({ session, fixtures, test }) {
 			};
 			let titles = await waitFor(readTitles, value => value == expected);
 			if (titles != expected) {
-				return "the page lists " + JSON.stringify(titles);
+				// This failed once in CI with an empty list and could not be reproduced (2026-12-02).
+				// The message tells two causes apart. The action works on the active tab: sent
+				// while the archive page was still the active one, it finds no group and adds
+				// nothing, and that page shows no error bar. A capture that failed leaves its
+				// error in the bar of its tab.
+				return "the page lists " + JSON.stringify(titles) + "; active tab when the action was sent: " + JSON.stringify(activeTitle)
+					+ "; " + await describeErrorBars(session, { first: firstTab, last: lastTab });
 			}
 			// the tab outside of the group must not come later
 			await new Promise(resolve => setTimeout(resolve, NO_ROW_DELAY));
@@ -167,6 +178,20 @@ export async function run({ session, fixtures, test }) {
 			await session.closeTab(context);
 		}
 	}
+}
+
+// the title of the active tab as the browser reports it to an extension page
+function readActiveTitle(session, api, control) {
+	return session.evaluate(control, "(async () => (await " + api + ".tabs.query({ currentWindow: true, active: true })).map(tab => tab.title).join(\", \"))()").catch(error => "unknown (" + error.message + ")");
+}
+
+async function describeErrorBars(session, tabs) {
+	const errorBars = [];
+	for (const [label, context] of Object.entries(tabs)) {
+		const errorText = await session.evaluate(context, ERROR_BAR_MESSAGE).catch(error => "unreadable (" + error.message + ")");
+		errorBars.push(label + ": " + JSON.stringify(errorText));
+	}
+	return "error bars: " + errorBars.join(", ");
 }
 
 async function waitFor(read, accept, { timeout = 15000 } = {}) {
