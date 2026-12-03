@@ -2,8 +2,8 @@
 // auto-saved.
 //
 // The section "Auto-saved tabs" of the options page lists the named tab groups of the browser
-// and, in Firefox, the containers. The tabs of a checked group or container are auto-saved, on
-// top of what the auto-save menu selects. A group is recognised by its name, which is what the
+// and, in Firefox, the containers that have an open tab. The tabs of a checked group or
+// container are auto-saved, on top of what the auto-save menu selects. A group is recognised by its name, which is what the
 // browser keeps across a restart, so a group that is renamed is no longer the checked one.
 //
 // Reading the name of a group takes the optional permission "tabGroups". The spec runs in a
@@ -21,6 +21,7 @@ const OPTIONS_PAGE = "src/ui/pages/options.html";
 const GROUP_NAME = "Research";
 const RENAMED_GROUP_NAME = "Archive";
 const NO_CONTAINER_ID = "firefox-default";
+const CONTAINER_ID_PREFIX = "firefox-container-";
 // what the options page shows for a checked group that no tab is in
 const NOT_OPEN_NAME = GROUP_NAME + " (not open)";
 const OPTIONS_TIMEOUT = 10000;
@@ -193,12 +194,56 @@ async function runTests({ session, fixtures, test }) {
 	});
 
 	if (session.browserName == "firefox") {
-		await test("the containers of Firefox are listed with their names", async () => {
+		// SingleFile does not ask for the permission "contextualIdentities", which is what gives the
+		// names of the containers: Firefox turns the containers back on at every start for an
+		// extension that holds it (issue #2093). A container is known by the identifier its open
+		// tabs carry, so one without an open tab is not listed.
+		await test("without a tab in a container, only \"tabs without a container\" is listed", async () => {
 			return withOptions((context, lists) => {
-				const names = lists.autoSaveContainersList.map(candidate => candidate.name);
-				return lists.autoSaveContainersList[0].value == NO_CONTAINER_ID && names.length > 1 ? undefined
-					: "expected the tabs without a container and at least one container, got " + JSON.stringify(names);
+				const values = lists.autoSaveContainersList.map(candidate => candidate.value);
+				return values.length == 1 && values[0] == NO_CONTAINER_ID ? undefined
+					: "expected the tabs without a container alone, got " + JSON.stringify(values);
 			});
+		});
+
+		await test("a container with an open tab is listed by its identifier, and its tabs are auto-saved once it is checked", async () => {
+			// a user context of the test protocol is a container for Firefox
+			const { userContext } = await session.session.send("browser.createUserContext", {});
+			const firstTitle = title("container-first");
+			const { context: first } = await session.session.send("browsingContext.create", { type: "tab", userContext });
+			await session.navigate(first, fixtures.titledURL(firstTitle));
+			const stores = JSON.parse(await session.evaluate(control, "browser.tabs.query({}).then(tabs => JSON.stringify(tabs" +
+				".filter(tab => tab.title == " + JSON.stringify(firstTitle) + ").map(tab => tab.cookieStoreId)))"));
+			let problem = stores.length == 1 && stores[0].startsWith(CONTAINER_ID_PREFIX) ? undefined
+				: "the tab is not in a container, the test proves nothing: " + JSON.stringify(stores);
+			problem = problem || await withOptions((context, lists) => {
+				const item = lists.autoSaveContainersList.find(candidate => candidate.value == stores[0]);
+				return item && item.name == stores[0] && !item.checked && !item.unavailable ? undefined
+					: "expected the container listed by its identifier, unchecked: " + JSON.stringify(lists.autoSaveContainersList);
+			});
+			problem = problem || await select("autoSaveContainersList", stores[0], true);
+			// the tab that made the container listed goes away before the files are counted, and
+			// the container stays checked without it
+			await session.closeTab(first);
+			if (!problem) {
+				await sleep(AUTO_SAVE_DELAY * 1000 + 2000);
+				clearDownloads(session.downloadDir);
+				const secondTitle = title("container-second");
+				const { context: second } = await session.session.send("browsingContext.create", { type: "tab", userContext });
+				await session.navigate(second, fixtures.titledURL(secondTitle));
+				const plain = await openPage("outside-container");
+				problem = (await savedFiles({ [secondTitle]: 1 }, SAVE_WAIT)).problem;
+				await session.closeTab(plain.context);
+				await session.closeTab(second);
+				problem = problem || await withOptions((context, lists) => {
+					const item = lists.autoSaveContainersList.find(candidate => candidate.value == stores[0]);
+					return item && item.checked && item.unavailable ? undefined
+						: "expected the checked container without a tab to stay listed, dimmed: " + JSON.stringify(lists.autoSaveContainersList);
+				});
+				problem = problem || await select("autoSaveContainersList", stores[0], false);
+			}
+			await session.session.send("browser.removeUserContext", { userContext });
+			return problem;
 		});
 
 		await test("with \"tabs without a container\" checked, such a tab is auto-saved and a tab of a container is not", async () => {
@@ -207,8 +252,7 @@ async function runTests({ session, fixtures, test }) {
 				return problem;
 			}
 			clearDownloads(session.downloadDir);
-			// A user context of the test protocol is a container for Firefox. It is made after the
-			// options page was used: Firefox fails to list the containers once one of these exists.
+			// a user context of the test protocol is a container for Firefox
 			const { userContext } = await session.session.send("browser.createUserContext", {});
 			const containerTitle = title("in-container");
 			const { context: inContainer } = await session.session.send("browsingContext.create", { type: "tab", userContext });
