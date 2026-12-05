@@ -3,7 +3,9 @@
 // Runner for the functional extension suite. The browser matrix lives here so specs
 // never mention a browser: each spec receives a session and runs unchanged on both.
 //
-//   node extension/run.mjs                    both browsers at the same time, every spec
+//   node extension/run.mjs                    both browsers, every spec, as three groups of specs
+//                                             per browser, all running at the same time
+//   node extension/run.mjs --shards=1         every spec in this process, one session per browser
 //   node extension/run.mjs --sequential       both browsers, one after the other
 //   node extension/run.mjs --browser=firefox  one browser
 //   node extension/run.mjs --spec=save-page   one spec
@@ -11,6 +13,7 @@
 //   node extension/run.mjs --headful          watch it happen
 //   node extension/run.mjs --release          test the packaged build, not the working tree
 
+import { spawn } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { openSession, BROWSERS } from "./driver/session.mjs";
@@ -35,13 +38,23 @@ const SPEC_WEIGHTS = {
 	"undated-archive": 17
 };
 const DEFAULT_SPEC_WEIGHT = 8;
+// Measured on a MacBook Pro M2 on 2026-12-05, both browsers, every spec: 405 seconds with three
+// groups for one browser and then three for the other, 214 seconds with the six at the same time.
+const DEFAULT_SHARD_COUNT = 3;
+const TOTALS_PATTERN = /^(?:PASSED|FAILED) \((\d+) passed, (\d+) failed(?:, (\d+) known)?\)$/m;
 
 const options = parseArguments(process.argv.slice(2));
 const browsers = options.browser ? [options.browser] : BROWSERS;
-const specNames = selectSpecs();
 let failures = 0;
 let passes = 0;
 let known = 0;
+
+const shardCount = getShardCount();
+if (shardCount > 1) {
+	await runShards();
+	reportTotals();
+}
+const specNames = selectSpecs();
 
 const fixtures = await startFixtureServer();
 try {
@@ -66,9 +79,82 @@ try {
 } finally {
 	await fixtures.close();
 }
-console.log("\n" + (failures ? "FAILED" : "PASSED") + " (" + passes + " passed, " + failures + " failed"
-	+ (known ? ", " + known + " known" : "") + ")");
-process.exit(failures ? 1 : 0);
+reportTotals();
+
+function reportTotals() {
+	console.log("\n" + (failures ? "FAILED" : "PASSED") + " (" + passes + " passed, " + failures + " failed"
+		+ (known ? ", " + known + " known" : "") + ")");
+	process.exit(failures ? 1 : 0);
+}
+
+// A full run takes several minutes in one process, because the specs of a browser run one after
+// the other in one session. So a run that is not narrowed by --spec or --shard is split: this
+// process starts itself once per browser and per group of specs, with --browser and --shard,
+// and adds up what the children report. Nobody has to remember to do it by hand. The children
+// share nothing: each one starts its own fixture server and its own browser.
+//
+// A headful run stays in one process (several windows of the same browser cannot be watched),
+// and so does a run on the packaged builds, which gates a release: --shards=n asks for the
+// split there too, --shards=1 refuses it everywhere.
+function getShardCount() {
+	if (options.shards !== undefined) {
+		const count = Number(options.shards);
+		if (!Number.isInteger(count) || count < 1) {
+			console.log("FAILED: --shards expects a number of groups, 1 or more, got " + options.shards);
+			process.exit(1);
+		}
+		if (count > 1 && options.shard !== undefined) {
+			console.log("FAILED: --shards starts the groups itself, it cannot be used with --shard");
+			process.exit(1);
+		}
+		return count;
+	}
+	return options.spec || options.shard !== undefined || options.headful || options.release ? 1 : DEFAULT_SHARD_COUNT;
+}
+
+async function runShards() {
+	const passedArguments = process.argv.slice(2).filter(argument => !/^--(shards|browser|sequential)(=|$)/.test(argument));
+	const runs = browsers.flatMap(browserName => Array.from({ length: shardCount }, (_, index) =>
+		({ browserName, shard: (index + 1) + "/" + shardCount })));
+	console.log("running " + shardCount + " groups of specs per browser" + (options.sequential ? ", one browser after the other" : " at the same time")
+		+ ", each report is printed when its group ends");
+	if (options.sequential) {
+		for (const browserName of browsers) {
+			await Promise.all(runs.filter(run => run.browserName == browserName).map(run => runShard(run, passedArguments)));
+		}
+	} else {
+		await Promise.all(runs.map(run => runShard(run, passedArguments)));
+	}
+}
+
+// The report of a child ends with the totals line this runner prints. A child that ends without
+// one did not run its specs (it crashed, or it was killed): that is a failure of its own, and
+// so is a child whose exit code contradicts its totals.
+function runShard({ browserName, shard }, passedArguments) {
+	return new Promise(resolve => {
+		const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...passedArguments, "--browser=" + browserName, "--shard=" + shard],
+			{ stdio: ["ignore", "pipe", "pipe"] });
+		const chunks = [];
+		child.stdout.on("data", chunk => chunks.push(chunk));
+		child.stderr.on("data", chunk => chunks.push(chunk));
+		child.on("error", error => chunks.push(Buffer.from("FAIL [" + browserName + "] group " + shard + " could not start: " + error.message + "\n")));
+		child.on("close", code => {
+			const report = Buffer.concat(chunks).toString().trimEnd();
+			const totals = TOTALS_PATTERN.exec(report);
+			console.log("\n##### " + browserName + ", group " + shard + " #####\n" + report);
+			if (totals) {
+				passes += Number(totals[1]);
+				failures += Number(totals[2]);
+				known += Number(totals[3] || 0);
+			}
+			if (!totals || (code !== 0) != (Number(totals[2]) > 0)) {
+				failures++;
+				console.log("FAIL [" + browserName + "] group " + shard + " ended with code " + code + (totals ? ", which its totals contradict" : " and no totals"));
+			}
+			resolve();
+		});
+	});
+}
 
 async function runBrowser(browserName, log) {
 	const test = (label, body, testOptions) => runTest(log, label, body, testOptions);

@@ -4,7 +4,8 @@ Black-box tests for the SingleFile extension on Chromium and Firefox. They ask t
 extension to do something the way a user would, then check the file it wrote.
 
 ```
-npm run test-extension                       both browsers at the same time, every spec
+npm run test-extension                       both browsers, every spec, as six processes at the same time
+node extension/run.mjs --shards=1            every spec in one process, one session per browser
 node extension/run.mjs --sequential          both browsers, one after the other
 npm run test-extension-firefox               one browser
 node extension/run.mjs --spec=save-page      one spec
@@ -13,9 +14,14 @@ node extension/run.mjs --headful             watch it happen
 npm run test-release                         the packaged builds, then the format suite
 ```
 
-With two browsers the runner drives them at the same time: they share nothing but the fixture
-server. The report of each browser is printed in one piece when that browser ends, so nothing
-shows while the specs run. `--sequential` runs them one after the other and prints as it goes.
+A run of every spec is split without being asked: the runner starts itself once per browser
+and per group of specs, three groups per browser, and adds up what these processes report. On a
+MacBook Pro M2 the whole suite takes about 3 minutes 30 this way. The report of each group is printed in one piece when the group ends, so nothing
+shows while the specs run, and the last line gives the totals of the whole run. `--shards=n`
+changes the number of groups per browser, and `--shards=1` runs everything in one process, where
+the two browsers are driven at the same time and share the fixture server. `--sequential` runs
+one browser after the other. A run narrowed by `--spec` or `--shard`, a `--headful` run and a
+run on the packaged builds (`--release`) stay in one process unless `--shards` is given.
 
 `--shard=i/n` splits the specs into `n` groups of similar length and runs group `i`. The
 CI workflows of the two extensions start one job per group to shorten the run. The split
