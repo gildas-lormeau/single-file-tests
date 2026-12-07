@@ -34,6 +34,7 @@ const SPEC_WEIGHTS = {
 	"tabs-archive": 41,
 	"options": 34,
 	"filename": 20,
+	"autosave-dates": 20,
 	"autosave-discard": 18,
 	"undated-archive": 17
 };

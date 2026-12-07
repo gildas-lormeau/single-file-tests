@@ -182,11 +182,12 @@ reported against innocent code.
 
 ## Auto-save
 
-Three specs: `autosave` (when a page is saved and how many times, per mode), `autosave-discard`
-(the discard mode and the MV3 store of hidden-tab captures, level 3) and `autosave-navigation`
-(going back, and which profile a page left for another site is saved with). Their helpers
-are in `expect/autosave.mjs`. They grade the number of files per page title, never the
-content.
+Four specs: `autosave` (when a page is saved and how many times, per mode), `autosave-discard`
+(the discard mode and the MV3 store of hidden-tab captures, level 3), `autosave-navigation`
+(going back, and which profile a page left for another site is saved with) and `autosave-dates`
+(the visit date, which reaches the offscreen document of the Chromium extension as text). Their
+helpers are in `expect/autosave.mjs`. The first three grade the number of files per page title,
+never the content; `autosave-dates` also reads the file name and the data of the file name.
 
 Auto-save is switched on per tab with the external `enableAutoSave` message, on a page that
 is not under test, and the page under test is then loaded in that tab: the content script
