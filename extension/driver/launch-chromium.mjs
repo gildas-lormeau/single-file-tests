@@ -4,7 +4,7 @@
 // --enable-unsafe-extension-debugging and --remote-debugging-pipe.
 
 import { execFileSync, spawn } from "node:child_process";
-import { guardProcess, releaseProcess, guardDirectory, releaseDirectory } from "./process-guard.mjs";
+import { guardProcess, releaseProcess, guardPid, releasePid, guardDirectory, releaseDirectory } from "./process-guard.mjs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -63,10 +63,16 @@ async function launchChromium({ downloadDir, headless = true }) {
 		args.unshift("--no-sandbox", "--disable-dev-shm-usage");
 	}
 
-	let sessionId;
+	let sessionId, browserPid;
 	try {
 		const created = await createSession(port, binary, args);
 		sessionId = created.sessionId;
+		// Chrome is a child of chromedriver, not of this process, so its pid is the only
+		// handle on it once chromedriver is gone
+		browserPid = created.browserPid;
+		if (browserPid) {
+			guardPid(browserPid);
+		}
 		const session = await connectBiDi(created.webSocketUrl, { timeout: 30000 });
 		return { name: "chromium", session, close };
 	} catch (error) {
@@ -92,6 +98,18 @@ async function launchChromium({ downloadDir, headless = true }) {
 			clearTimeout(killer);
 		}
 		releaseProcess(driverProcess);
+		// A Chrome that no longer answers lets the DELETE above time out, and it then
+		// outlives chromedriver: one was found still running 21 hours after a green run.
+		// Nothing else would report it, hence the note.
+		if (browserPid) {
+			if (isRunning(browserPid)) {
+				process.kill(browserPid, "SIGKILL");
+				// eslint-disable-next-line no-console
+				console.log("        note: Chrome (pid " + browserPid + ") outlived its session and was killed");
+			}
+			releasePid(browserPid);
+			browserPid = undefined;
+		}
 		releaseDirectory(userDataDir);
 	}
 }
@@ -116,7 +134,11 @@ async function createSession(port, binary, args) {
 			});
 			const body = await response.json();
 			if (body.value && body.value.capabilities && body.value.capabilities.webSocketUrl) {
-				return { sessionId: body.value.sessionId, webSocketUrl: body.value.capabilities.webSocketUrl };
+				return {
+					sessionId: body.value.sessionId,
+					webSocketUrl: body.value.capabilities.webSocketUrl,
+					browserPid: body.value.capabilities["goog:processID"]
+				};
 			}
 			lastBody = body;
 			break;
@@ -125,6 +147,18 @@ async function createSession(port, binary, args) {
 		}
 	}
 	throw new Error("chromedriver refused the BiDi session: " + JSON.stringify(lastBody).slice(0, 500));
+}
+
+// A process that has ended but was not reaped yet still has a pid, so the state is read:
+// ps prints nothing and fails for a pid that is gone, and "Z" for one that only waits
+// to be reaped.
+function isRunning(pid) {
+	try {
+		const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+		return Boolean(state) && !state.startsWith("Z");
+	} catch {
+		return false;
+	}
 }
 
 function findChrome() {

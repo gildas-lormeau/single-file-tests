@@ -12,9 +12,10 @@
 
 import { rmSync } from "node:fs";
 
-export { guardProcess, releaseProcess, guardDirectory, releaseDirectory };
+export { guardProcess, releaseProcess, guardPid, releasePid, guardDirectory, releaseDirectory };
 
 const processes = new Set();
+const pids = new Set();
 const directories = new Set();
 let registered = false;
 
@@ -27,6 +28,17 @@ function guardProcess(child) {
 
 function releaseProcess(child) {
 	processes.delete(child);
+}
+
+// For a process the harness caused but did not spawn itself: Chrome is started by
+// chromedriver and is only known by the pid chromedriver reports.
+function guardPid(pid) {
+	register();
+	pids.add(pid);
+}
+
+function releasePid(pid) {
+	pids.delete(pid);
 }
 
 function guardDirectory(path) {
@@ -61,6 +73,14 @@ function cleanUp() {
 		}
 	});
 	processes.clear();
+	pids.forEach(pid => {
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {
+			// already gone
+		}
+	});
+	pids.clear();
 	directories.forEach(path => rmSync(path, { recursive: true, force: true }));
 	directories.clear();
 }
