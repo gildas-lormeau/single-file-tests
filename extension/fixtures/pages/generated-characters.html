@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+	<meta charset="utf-8">
+	<title>generated-characters-fixture</title>
+	<style>
+		/* two faces limited to the ellipsis, which the text of the page never holds */
+		@font-face {
+			font-family: EllipsisFace;
+			src: url(data:font/woff2;base64,AAAAAAAAAAAA);
+			unicode-range: U+2026;
+		}
+
+		@font-face {
+			font-family: ControlFace;
+			src: url(data:font/woff2;base64,AAAAAAAAAAAB);
+			unicode-range: U+2026;
+		}
+
+		/* cut with an ellipsis, which the browser draws with the font of the paragraph */
+		#cut {
+			width: 60px;
+			overflow: hidden;
+			white-space: nowrap;
+			text-overflow: ellipsis;
+			font-family: EllipsisFace, monospace;
+		}
+
+		/* never cut: no ellipsis is drawn */
+		#whole {
+			font-family: ControlFace, monospace;
+		}
+	</style>
+</head>
+
+<body>
+	<p id="cut">FRAME_TEXT a text far too long for a box of sixty pixels</p>
+	<p id="whole">ok</p>
+</body>
+
+</html>
