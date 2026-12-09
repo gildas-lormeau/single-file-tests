@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Inserted rules</title>
+<style id="inserted-sheet"></style>
+<style id="changed-sheet"></style>
+</head>
+<body>
+<p id="inserted">rule inserted in a style element</p>
+<p id="changed">rule inserted, then changed by a script</p>
+<p id="adopted">rule of a stylesheet adopted by the document</p>
+<p id="adopted-inserted">rule inserted in a stylesheet adopted by the document</p>
+<div id="host"></div>
+<script>
+	const RULE = "{margin:var(--m);margin-left:5px;--m:7px}";
+	document.getElementById("inserted-sheet").sheet.insertRule("#inserted" + RULE);
+	const changedSheet = document.getElementById("changed-sheet").sheet;
+	changedSheet.insertRule("#changed" + RULE);
+	changedSheet.cssRules[0].style.setProperty("margin-left", "9px");
+	const replacedSheet = new CSSStyleSheet();
+	replacedSheet.replaceSync("#adopted" + RULE);
+	const insertedSheet = new CSSStyleSheet();
+	insertedSheet.insertRule("#adopted-inserted" + RULE);
+	document.adoptedStyleSheets = [replacedSheet, insertedSheet];
+	const shadowRoot = document.getElementById("host").attachShadow({ mode: "closed" });
+	shadowRoot.innerHTML = "<p id=\"shadow-inserted\">rule inserted in a stylesheet adopted by a shadow root</p>";
+	const shadowSheet = new CSSStyleSheet();
+	shadowSheet.insertRule("#shadow-inserted" + RULE);
+	shadowRoot.adoptedStyleSheets = [shadowSheet];
+</script>
+</body>
+</html>
