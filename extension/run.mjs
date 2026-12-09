@@ -33,6 +33,7 @@ const SPEC_WEIGHTS = {
 	"autosave-navigation": 44,
 	"tabs-archive": 41,
 	"options": 34,
+	"bom": 26,
 	"filename": 20,
 	"autosave-dates": 20,
 	"autosave-discard": 18,
