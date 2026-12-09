@@ -8,11 +8,16 @@
 // The fixture hides its navigation on paper and shows a note on paper only. The checkbox is clicked
 // for real and the result is read in the saved file.
 
+import { join } from "node:path";
 import { waitForDownload, clearDownloads, readSavedPage, elementWithId } from "../expect/saved-page.mjs";
+import { autoSaveHelpers, MODES, AUTO_SAVE_DELAY, SAVE_TIMEOUT } from "../expect/autosave.mjs";
 
 const OPTIONS_PAGE = "src/ui/pages/options.html";
 const PRINT_CHECKBOX = "#applyPrintStylesheetsInput";
 const FIXTURE = "print.html";
+const IMAGE_FIXTURE = "print-image.html";
+const IMAGE_FIXTURE_TITLE = "print-image-fixture";
+const SAVED_IMAGE = /\ssrc=["']?data:image\/png;base64,/;
 // the rule hiding the navigation on paper, once it applies to every medium; a saved page is
 // compressed, so nothing separates the tokens
 const NAVIGATION_HIDDEN_EVERYWHERE = /@media all\{#navigation\{display:none\}\}/;
@@ -59,6 +64,31 @@ export async function run({ session, fixtures, test }) {
 
 	await session.closeTab(options);
 
+	// Auto-save reads the page in the content script before the save starts. It did so with the
+	// removal of hidden elements still on, so an element displayed on paper only was taken for hidden
+	// and its image was saved empty. A save asked by the user never had the problem: it is the control.
+	await test("with the option, a save keeps the image of an element displayed on paper only", async () => {
+		await session.closeTab(await session.importSettings({ applyPrintStylesheets: true }));
+		clearDownloads(session.downloadDir);
+		const context = await session.openTab(fixtures.url(IMAGE_FIXTURE));
+		await session.dispatch("save-page");
+		const content = readSavedPage(await waitForDownload(session.downloadDir));
+		await session.closeTab(context);
+		return printImageProblem(content);
+	});
+
+	await test("with the option, an auto-save keeps it too", async () => {
+		const { configure, openAutoSavedPage, savedFiles } = autoSaveHelpers({ session, fixtures });
+		await configure(MODES.load, { applyPrintStylesheets: true });
+		const page = await openAutoSavedPage("print", { url: fixtures.url(IMAGE_FIXTURE) });
+		const saved = await savedFiles({ [IMAGE_FIXTURE_TITLE]: 1 }, { timeout: AUTO_SAVE_DELAY * 1000 + SAVE_TIMEOUT });
+		await session.closeTab(page.context);
+		return saved.problem || printImageProblem(readSavedPage(join(session.downloadDir, saved.names[0])));
+	});
+
+	// the defaults again, auto-save options included
+	await session.closeTab(await session.importSettings({}));
+
 	// a real click on the real control; the options page persists on change
 	async function toggle() {
 		await session.click(options, PRINT_CHECKBOX);
@@ -73,6 +103,14 @@ export async function run({ session, fixtures, test }) {
 		await session.closeTab(context);
 		return content;
 	}
+}
+
+function printImageProblem(content) {
+	const image = elementWithId(content, "print-image");
+	if (!image) {
+		return "the image displayed on paper only is missing";
+	}
+	return SAVED_IMAGE.test(image) ? undefined : "the image displayed on paper only was saved without its content: " + image.substring(0, 80);
 }
 
 // an element the removal of hidden elements keeps is given this class, which hides it
