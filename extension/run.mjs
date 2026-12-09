@@ -31,6 +31,7 @@ const SPEC_WEIGHTS = {
 	"pending-pause": 60,
 	"autosave-tabs": 55,
 	"autosave-navigation": 44,
+	"selection-in-shadow-root": 40,
 	"tabs-archive": 41,
 	"options": 34,
 	"cancelled-download": 29,

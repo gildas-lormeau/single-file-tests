@@ -12,13 +12,21 @@
 // ?mode=closed makes the shadow root closed, ?mode=nested puts the component in the shadow root of
 // another one. The paragraph to select is reached through window.targetElement, which works for a
 // closed shadow root too.
+// ?position= tells what follows the paragraph to select: by default the slot, so the content of the
+// page; with "inner" another paragraph of the shadow root; with "last" nothing in the shadow root.
 const mode = new URLSearchParams(location.search).get("mode");
+const position = new URLSearchParams(location.search).get("position");
+const TARGET = "<p id=\"target\">SHADOW_SELECTED</p>";
+const SHADOW_CONTENTS = {
+	inner: "<p>SHADOW_FIRST</p>" + TARGET + "<p>SHADOW_LAST</p><slot></slot>",
+	last: "<p>SHADOW_FIRST</p><slot></slot><p>SHADOW_LAST</p>" + TARGET
+};
 const shadowRoots = [];
 customElements.define("x-box", class extends HTMLElement {
 	constructor() {
 		super();
 		const shadowRoot = this.attachShadow({ mode: mode == "closed" ? "closed" : "open" });
-		shadowRoot.innerHTML = "<style>p { color: rgb(0, 128, 0) }</style><p>SHADOW_FIRST</p><p id=\"target\">SHADOW_SELECTED</p><slot></slot><p>SHADOW_LAST</p>";
+		shadowRoot.innerHTML = "<style>p { color: rgb(0, 128, 0) }</style>" + (SHADOW_CONTENTS[position] || "<p>SHADOW_FIRST</p>" + TARGET + "<slot></slot><p>SHADOW_LAST</p>");
 		shadowRoots.push(shadowRoot);
 		window.targetElement = shadowRoot.querySelector("#target");
 	}

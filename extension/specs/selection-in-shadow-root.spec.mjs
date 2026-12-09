@@ -26,6 +26,13 @@ const MODES = [
 	["nested", "a shadow root inside another one"]
 ];
 
+// what follows the paragraph, see the fixture
+const POSITIONS = [
+	["", "before a slotted element"],
+	["inner", "before a paragraph of the shadow root"],
+	["last", "at the end of the shadow root"]
+];
+
 export const name = "selection-in-shadow-root";
 export const level = 2;
 
@@ -89,6 +96,53 @@ export async function run({ session, fixtures, test }) {
 		});
 	}
 
+	// A triple click on the paragraph. Firefox selects the paragraph and nothing else. Chromium puts
+	// the end of the selection at the start of the next content displayed, with nothing of it
+	// selected. When that content is outside the shadow root (a slotted element of the page, or what
+	// follows the component), the two ends are in two trees, and the whole component was saved
+	// instead of the paragraph. The end is now brought back into the shadow root when nothing is
+	// selected between the shadow root and it.
+	for (const [mode, label] of MODES) {
+		for (const [position, positionLabel] of POSITIONS) {
+			await test("a triple click in " + label + " saves the paragraph only (" + positionLabel + ")", async () => {
+				clearDownloads(session.downloadDir);
+				const context = await session.openTab(fixtures.url("shadow-selection.html?mode=" + mode + (position ? "&position=" + position : "")));
+				await session.setViewport(context, VIEWPORT.width, VIEWPORT.height);
+				const selectedText = await tripleClickTarget(session, context);
+				if (!selectedText.includes(SELECTED_TEXT)) {
+					return "the triple click selected " + JSON.stringify(selectedText) + " instead of the paragraph";
+				}
+				await session.dispatch("save-selected-content", { expectResponse: true, responseTimeout: RESPONSE_TIMEOUT });
+				const content = readSavedPage(await waitForDownload(session.downloadDir));
+				await session.closeTab(context);
+				if (!content.includes(SELECTED_TEXT)) {
+					return "the selected paragraph is not in the saved page";
+				}
+				const found = UNSELECTED_TEXTS.filter(text => content.includes(text));
+				return found.length ? "saved although not selected: " + found.join(", ") : undefined;
+			});
+		}
+	}
+
+	// The other side of that rule: a selection dragged from the paragraph to the middle of a
+	// paragraph of the page does select something outside the shadow root, and must keep it.
+	await test("a selection from a shadow root into the page keeps the text selected in the page", async () => {
+		clearDownloads(session.downloadDir);
+		const context = await session.openTab(fixtures.url("shadow-selection.html?mode=open&position=last"));
+		await session.setViewport(context, VIEWPORT.width, VIEWPORT.height);
+		const selectedText = await selectFromTargetToPage(session, context);
+		if (!selectedText.trim()) {
+			return "the drag selected nothing";
+		}
+		await session.dispatch("save-selected-content", { expectResponse: true, responseTimeout: RESPONSE_TIMEOUT });
+		const content = readSavedPage(await waitForDownload(session.downloadDir));
+		await session.closeTab(context);
+		if (!content.includes(SELECTED_TEXT)) {
+			return "the text selected in the shadow root is not in the saved page";
+		}
+		return content.includes(PAGE_UNSELECTED_TEXT) ? undefined : "the text selected in the page is not in the saved page";
+	});
+
 	// A selection that starts in the page and ends inside a shadow root, as when the last thing
 	// selected is a date drawn by a <relative-time> element (a file list on GitHub). The two ends are
 	// in two trees, which a Range cannot hold: Firefox answers with a collapsed range at the end,
@@ -123,6 +177,47 @@ export async function run({ session, fixtures, test }) {
 async function selectFromPageToTarget(session, context) {
 	const startRect = JSON.parse(await session.evaluate(context, "JSON.stringify(document.querySelector(\"p\").getBoundingClientRect())"));
 	const endRect = JSON.parse(await session.evaluate(context, "JSON.stringify(window.targetElement.getBoundingClientRect())"));
+	const startX = Math.round(startRect.left) + 1;
+	const startY = Math.round(startRect.top + startRect.height / 2);
+	const endX = Math.round(endRect.left) + 60;
+	const endY = Math.round(endRect.top + endRect.height / 2);
+	await session.session.send("input.performActions", {
+		context,
+		actions: [{
+			type: "pointer",
+			id: "mouse",
+			parameters: { pointerType: "mouse" },
+			actions: [
+				{ type: "pointerMove", x: startX, y: startY },
+				{ type: "pointerDown", button: 0 },
+				{ type: "pointerMove", x: startX + 30, y: Math.round((startY + endY) / 2), duration: DRAG_STEP_DURATION },
+				{ type: "pointerMove", x: endX, y: endY, duration: DRAG_STEP_DURATION },
+				{ type: "pointerUp", button: 0 }
+			]
+		}]
+	});
+	return session.evaluate(context, "getSelection().toString()");
+}
+
+// Clicks three times on the paragraph the fixture exposes.
+async function tripleClickTarget(session, context) {
+	const rect = JSON.parse(await session.evaluate(context, "JSON.stringify(window.targetElement.getBoundingClientRect())"));
+	const actions = [{ type: "pointerMove", x: Math.round(rect.left) + 20, y: Math.round(rect.top + rect.height / 2) }];
+	for (let clickIndex = 0; clickIndex < 3; clickIndex++) {
+		actions.push({ type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 });
+	}
+	await session.session.send("input.performActions", {
+		context,
+		actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]
+	});
+	return session.evaluate(context, "getSelection().toString()");
+}
+
+// Drags from the start of the paragraph the fixture exposes to the middle of the last paragraph
+// of the page.
+async function selectFromTargetToPage(session, context) {
+	const startRect = JSON.parse(await session.evaluate(context, "JSON.stringify(window.targetElement.getBoundingClientRect())"));
+	const endRect = JSON.parse(await session.evaluate(context, "JSON.stringify(document.querySelector(\"body > p:last-of-type\").getBoundingClientRect())"));
 	const startX = Math.round(startRect.left) + 1;
 	const startY = Math.round(startRect.top + startRect.height / 2);
 	const endX = Math.round(endRect.left) + 60;
