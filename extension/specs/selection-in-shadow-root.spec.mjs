@@ -70,6 +70,25 @@ export async function run({ session, fixtures, test }) {
 		});
 	}
 
+	// A range whose two ends are on the shadow root itself, around the paragraph. A script of the page
+	// writes it (selectAllChildren, setBaseAndExtent), and both browsers hand it back as written. The
+	// paragraph was marked, the host of the shadow root and its ancestors were not, because a shadow
+	// root has no parent to climb to, and the saved page was empty.
+	for (const [mode, label] of MODES) {
+		await test("a range set on the root node of " + label + " is saved", async () => {
+			clearDownloads(session.downloadDir);
+			const context = await session.openTab(fixtures.url("shadow-selection.html?mode=" + mode));
+			await session.evaluate(context, "(() => { const shadowRoot = window.targetElement.parentNode; const index = Array.from(shadowRoot.childNodes).indexOf(window.targetElement); getSelection().setBaseAndExtent(shadowRoot, index, shadowRoot, index + 1); })()");
+			await session.dispatch("save-selected-content", { expectResponse: true, responseTimeout: RESPONSE_TIMEOUT });
+			const content = readSavedPage(await waitForDownload(session.downloadDir));
+			if (!content.includes(SELECTED_TEXT)) {
+				return "the selected paragraph is not in the saved page";
+			}
+			const found = UNSELECTED_TEXTS.filter(text => content.includes(text));
+			return found.length ? "saved although not selected: " + found.join(", ") : undefined;
+		});
+	}
+
 	// A selection that starts in the page and ends inside a shadow root, as when the last thing
 	// selected is a date drawn by a <relative-time> element (a file list on GitHub). The two ends are
 	// in two trees, which a Range cannot hold: Firefox answers with a collapsed range at the end,
