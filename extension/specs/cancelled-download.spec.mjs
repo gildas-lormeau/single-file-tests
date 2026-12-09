@@ -10,6 +10,11 @@
 // Firefox leaves the download pending, so nothing can be told there (measured with both
 // extensions as they were before the fix: Chromium opened the viewer, Firefox opened nothing).
 //
+// The tab is another matter: with "auto-close the tab after the page is saved", a cancelled dialog
+// closed the tab although nothing was saved (SingleFile issue 1490). The task of the save is now
+// cancelled with the download, in the Chrome extension as it was in the Firefox one, and the tab
+// of a cancelled task is left open.
+//
 // The proof is not exercised: it would call the service. It sits behind the same condition as the
 // viewer.
 
@@ -20,7 +25,9 @@ const FIXTURE = "simple.html";
 const VIEWER_PAGE = "src/ui/pages/viewer.html";
 const CANCEL_PROFILE = { compressContent: true, confirmFilename: true, openSavedPage: true };
 const CONTROL_PROFILE = { compressContent: true, confirmFilename: false, openSavedPage: true };
-const DEFAULT_PROFILE = { compressContent: false, confirmFilename: false, openSavedPage: false };
+const CLOSE_PROFILE = { compressContent: false, confirmFilename: false, openSavedPage: false, autoClose: true };
+const CANCEL_CLOSE_PROFILE = { compressContent: false, confirmFilename: true, openSavedPage: false, autoClose: true };
+const DEFAULT_PROFILE = { compressContent: false, confirmFilename: false, openSavedPage: false, autoClose: false };
 const SETTLE_DELAY = 8000;
 const VIEWER_TIMEOUT = 15000;
 const POLL_DELAY = 200;
@@ -62,8 +69,43 @@ export async function run({ session, fixtures, test }) {
 			}
 			return viewerFound ? "the viewer opened for a page that was not saved" : undefined;
 		});
+
+		await test("control: with auto-close, the tab of a saved page is closed", async () => {
+			await session.closeTab(await session.importSettings(CLOSE_PROFILE));
+			clearDownloads(session.downloadDir);
+			const context = await session.openTab(fixtures.url(FIXTURE));
+			await session.dispatch("save-page");
+			await waitForDownload(session.downloadDir);
+			await sleep(SETTLE_DELAY);
+			if (await isOpen(context)) {
+				await session.closeTab(context);
+				return "the tab is still open after the save";
+			}
+		});
+
+		await test("with auto-close, the tab of a download cancelled in the dialog stays open", async () => {
+			await session.closeTab(await session.importSettings(CANCEL_CLOSE_PROFILE));
+			clearDownloads(session.downloadDir);
+			const context = await session.openTab(fixtures.url(FIXTURE));
+			await session.dispatch("save-page");
+			await sleep(SETTLE_DELAY);
+			const downloads = listDownloads(session.downloadDir);
+			const tabOpen = await isOpen(context);
+			if (tabOpen) {
+				await session.closeTab(context);
+			}
+			if (downloads.length) {
+				return "the dialog was not cancelled, a file was written: " + downloads.join(", ");
+			}
+			return tabOpen ? undefined : "the tab was closed although nothing was saved";
+		});
 	} finally {
 		await session.closeTab(await session.importSettings(DEFAULT_PROFILE));
+	}
+
+	async function isOpen(context) {
+		const { contexts } = await session.session.send("browsingContext.getTree", { maxDepth: 0 });
+		return contexts.some(entry => entry.context == context);
 	}
 
 	async function waitForViewer(timeout) {
