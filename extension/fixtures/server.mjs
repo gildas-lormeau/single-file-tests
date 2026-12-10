@@ -21,18 +21,25 @@ const TITLED_PATH = "/titled";
 // a navigation that goes nowhere: the browser asks the page whether it may unload, gets this
 // answer and leaves the page where it is, as it does for a link that turns into a download
 const NO_CONTENT_PATH = "/no-content";
+// a script that never comes: the page that asks for it is parsed and displayed, and goes on
+// loading until it is left, which is the state of most pages a reader leaves quickly. It is a
+// script and not an image because a save drops the scripts and fetches the images: with an image,
+// the save itself would wait for an answer that never comes.
+const PENDING_PATH = "/pending.js";
 
 export { startFixtureServer };
 
 // only & and < can end the title element or start a reference; everything else has to
 // reach the document byte for byte, because the filename is derived from it
-function titledPage(title) {
+function titledPage(title, pending) {
 	const escaped = title.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 	return "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>" + escaped
-		+ "</title>\n</head>\n<body>\n<h1 id=\"marker\">FUNCTIONAL_FIXTURE_MARKER</h1>\n</body>\n</html>\n";
+		+ "</title>\n</head>\n<body>\n<h1 id=\"marker\">FUNCTIONAL_FIXTURE_MARKER</h1>\n"
+		+ (pending ? "<script async src=\"" + PENDING_PATH + "\"></script>\n" : "") + "</body>\n</html>\n";
 }
 
 function startFixtureServer() {
+	const pendingResponses = new Set();
 	const server = createServer((request, response) => {
 		const url = new URL(request.url, "http://127.0.0.1");
 		// a policy passed in the query lets one fixture be served under many CSPs
@@ -44,9 +51,14 @@ function startFixtureServer() {
 			response.writeHead(204).end();
 			return;
 		}
+		if (url.pathname == PENDING_PATH) {
+			pendingResponses.add(response);
+			response.on("close", () => pendingResponses.delete(response));
+			return;
+		}
 		if (url.pathname == TITLED_PATH) {
 			response.writeHead(200, { ...extraHeaders, "content-type": CONTENT_TYPES[".html"] });
-			response.end(titledPage(url.searchParams.get("title") || ""));
+			response.end(titledPage(url.searchParams.get("title") || "", url.searchParams.has("pending")));
 			return;
 		}
 		// normalize before joining so a crafted path cannot escape the fixtures directory
@@ -76,8 +88,13 @@ function startFixtureServer() {
 				// a page whose <title> is exactly what the caller asked for, which is what
 				// the default filename template is built from
 				titledURL: title => origin + TITLED_PATH + "?title=" + encodeURIComponent(title),
+				// the same page, with a script that is never received: it never finishes loading
+				pendingTitledURL: title => origin + TITLED_PATH + "?pending&title=" + encodeURIComponent(title),
 				noContentURL: () => origin + NO_CONTENT_PATH,
-				close: () => new Promise(done => server.close(done))
+				close: () => new Promise(done => {
+					pendingResponses.forEach(response => response.destroy());
+					server.close(done);
+				})
 			});
 		});
 	});

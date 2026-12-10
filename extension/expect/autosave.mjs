@@ -67,13 +67,20 @@ function autoSaveHelpers({ session, fixtures }) {
 	// slow machine, the page knows auto-save is on and is saved when the tab leaves it. This is
 	// what SingleFile must do, and it is not what the test is about: the page has a title of its
 	// own, and savedFiles() leaves its files out.
-	async function openAutoSavedPage(label, { url } = {}) {
+	//
+	// `pending` loads a page that never finishes loading: the call returns once the page is
+	// parsed, while the tab still shows it as loading.
+	async function openAutoSavedPage(label, { url, pending } = {}) {
 		clearDownloads(session.downloadDir);
 		const context = await session.openTab(fixtures.titledURL(STAGING_TITLE));
 		await session.dispatch({ method: "enableAutoSave", enabled: true });
 		await sleep(500);
 		const pageTitle = url ? undefined : title(label);
-		await session.navigate(context, url || fixtures.titledURL(pageTitle));
+		if (pending) {
+			await session.navigate(context, fixtures.pendingTitledURL(pageTitle), { wait: "interactive" });
+		} else {
+			await session.navigate(context, url || fixtures.titledURL(pageTitle));
+		}
 		return { context, title: pageTitle };
 	}
 

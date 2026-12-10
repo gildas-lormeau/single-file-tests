@@ -49,6 +49,19 @@ export async function run({ session, fixtures, test }) {
 		return names.problem;
 	});
 
+	// SingleFile #2053. When a page that is still loading is left, Firefox reports the tab as
+	// complete for an instant before the next page starts loading. The capture made as the
+	// page was left used to be dropped at that moment, and the page was never saved.
+	await test("a page still loading when it is left for another one is saved once, and so is the next page", async () => {
+		const page = await openAutoSavedPage("navigate-loading", { pending: true });
+		await sleep(EARLY_LEAVE_DELAY);
+		const nextTitle = title("navigate-loading-next");
+		await session.navigate(page.context, fixtures.titledURL(nextTitle));
+		const names = await savedFiles({ [page.title]: 1, [nextTitle]: 1 }, { timeout: AUTO_SAVE_DELAY * 1000 + SAVE_TIMEOUT });
+		await session.closeTab(page.context);
+		return names.problem;
+	});
+
 	await test("no save is left pending after the navigation", async () => {
 		return pendingSavesProblem();
 	});
