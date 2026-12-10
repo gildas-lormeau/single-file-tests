@@ -12,10 +12,12 @@
 
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
+import { Buffer } from "node:buffer";
 import { waitForDownload, clearDownloads } from "../expect/saved-page.mjs";
 
 const INFOBAR_TAGNAME = "single-file-infobar";
 const INFOBAR_PRESENT = "Boolean(document.querySelector(" + JSON.stringify(INFOBAR_TAGNAME) + "))";
+const SINGLE_FILE_COMMENT = /<!--\s*Page saved with SingleFile[^]*?-->/;
 const MARKER_TEXT = "FUNCTIONAL_FIXTURE_MARKER";
 const MARKER_PRESENT = "document.body.textContent.includes(" + JSON.stringify(MARKER_TEXT) + ")";
 const HTML_PROFILE = { compressContent: false, selfExtractingArchive: false, extractDataFromPage: false };
@@ -78,6 +80,20 @@ export async function run({ session, fixtures, test }) {
 			}
 			return await waitFor(() => session.evaluate(view.tab, INFOBAR_PRESENT), false) ? undefined : "the infobar of the archive is still displayed";
 		});
+
+		// SingleFile recognizes a saved page by the comment it writes at the top of the file. A page
+		// saved without that comment kept its included infobar whatever the viewer had chosen
+		// (single-file-core 1.28.0). The comment is removed from the file the stub serves.
+		await test("an infobar included in a file without the SingleFile comment is removed too", async () => {
+			const view = await saveAndView(session, fixtures, site, openedTabs, { displayInfobar: false, includeInfobar: true, ...HTML_PROFILE }, content => content.replace(SINGLE_FILE_COMMENT, ""));
+			if (view.failure) {
+				return view.failure;
+			}
+			if (!view.included || SINGLE_FILE_COMMENT.test(view.content)) {
+				return "the file must hold the infobar and no SingleFile comment";
+			}
+			return await waitFor(() => session.evaluate(view.tab, INFOBAR_PRESENT), false) ? undefined : "the infobar of the file is still displayed";
+		});
 	} finally {
 		for (const context of openedTabs) {
 			await session.closeTab(context);
@@ -87,19 +103,23 @@ export async function run({ session, fixtures, test }) {
 	}
 }
 
-async function saveAndView(session, fixtures, site, openedTabs, profile) {
+async function saveAndView(session, fixtures, site, openedTabs, profile, transform) {
 	await session.closeTab(await session.importSettings(profile));
 	clearDownloads(session.downloadDir);
 	openedTabs.push(await session.openTab(fixtures.url("simple.html")));
 	await session.dispatch("save-page");
-	const content = readFileSync(await waitForDownload(session.downloadDir));
+	let content = readFileSync(await waitForDownload(session.downloadDir));
+	if (transform) {
+		content = Buffer.from(transform(content.toString("latin1")), "latin1");
+	}
 	site.page = content;
 	const tab = await session.openTab(site.url + "?" + Date.now());
 	openedTabs.push(tab);
 	if (!await waitFor(() => session.evaluate(tab, MARKER_PRESENT), true)) {
 		return { failure: "the saved page was not displayed" };
 	}
-	return { tab, included: content.toString("latin1").includes("<" + INFOBAR_TAGNAME) };
+	const text = content.toString("latin1");
+	return { tab, content: text, included: text.includes("<" + INFOBAR_TAGNAME) };
 }
 
 // resolves to true once the value is the expected one, to false if it never is

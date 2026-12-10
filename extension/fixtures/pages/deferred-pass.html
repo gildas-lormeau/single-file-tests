@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html style="transform:rotate(2deg);min-height:5px"><head><meta charset="utf-8"><title>deferred pass</title></head><body>
+<div id="marked">div</div><x-el id="custom">custom</x-el>
+<p><img id="cover" src="photo.png" style="width:100px;height:60px;object-fit:cover"><img id="padded" src="photo.png" width="40" height="20" style="background:lime;padding:6px"><img id="shadowed" src="photo.png" width="40" height="20" style="box-shadow:inset 0 0 0 2px red"></p>
+<div style="height:3000px">tall</div>
+<script>
+// The first resize event is dispatched while the page is zoomed out and getBoundingClientRect is
+// replaced, the second one when the pass has ended and put the native function back.
+const nativeFunction = Element.prototype.getBoundingClientRect;
+let keptFunction, resizeCount = 0;
+document.body.dataset.inner = innerHeight;
+addEventListener("resize", () => {
+	resizeCount++;
+	if (resizeCount == 1) {
+		document.getElementById("marked").setAttribute("src", "a.png");
+		document.getElementById("custom").setAttribute("src", "b");
+	}
+	if (!keptFunction && Element.prototype.getBoundingClientRect != nativeFunction) {
+		keptFunction = Element.prototype.getBoundingClientRect;
+	} else if (keptFunction && Element.prototype.getBoundingClientRect == nativeFunction && !document.body.dataset.kept) {
+		try {
+			keptFunction.call(document.body);
+			document.body.dataset.kept = "works";
+		} catch (error) {
+			document.body.dataset.kept = "throws";
+		}
+	}
+});
+</script>
+</body></html>
