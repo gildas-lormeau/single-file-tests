@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>style fidelity</title>
+<style title="first">.set{color:green}</style><style title="second">.set{color:red}</style>
+<style>@scope (.b) to (.c) { :scope .c { & + .a { color: red } } }</style>
+<style>@scope (.o) { .p { @scope (.s) { #q { background: red } } } }</style>
+<style>@namespace url(http://www.w3.org/1999/xhtml); *|g *|*:not(.c .a) { fill: green }</style>
+</head><body>
+<p class="set">set</p>
+<div class="b"><span class="c">c</span><span class="a">a</span></div>
+<div class="o"><div class="p">p</div><div class="s"><div id="q">q</div></div></div>
+<svg width="20" height="20"><g class="c"><text class="a" y="10">t</text></g></svg>
+<pre>line<span id="space"></span>end</pre>
+<div id="adopted"></div>
+<input list="choices"><datalist id="choices"><option value="one"><option value="two"></datalist>
+<div class="dark"><div id="negated"></div></div>
+<script>
+document.getElementById("space").attachShadow({ mode: "open" }).innerHTML = "\n\n<span>x</span>";
+const root = document.getElementById("adopted").attachShadow({ mode: "open" });
+root.innerHTML = "<p>shadow</p>";
+const sheet = new CSSStyleSheet();
+sheet.replaceSync('@import url("style-imported.css"); p{color:green}');
+root.adoptedStyleSheets = [sheet];
+document.getElementById("negated").attachShadow({ mode: "open" }).innerHTML = "<style>i:not(.dark i){color:green}i:not(* > i){margin:0}.none:not(.x){color:red}</style><i>t</i>";
+</script>
+</body></html>
