@@ -276,6 +276,10 @@ select, the way the Lua manual writes the description of its functions (SingleFi
 ranges are written by a script of the page, which is enough in the light DOM. The spec fails on
 the extensions up to 1.39.0, where that text was saved with every selection.
 
+`fixtures/pages/flex-gap-selection.html` is the page of the `selection-flex-gap` spec: a flex
+container and a grid that space their items with a gap, each with an element before the text the
+spec selects. `window.selectFixtureText` selects the text of an element by id.
+
 `fixtures/pages/selected-links.html` is the page of the `selected-links` spec: a list where each
 link is alone in its item, as on a DokuWiki index (SingleFile#2068). The spec runs "Save selected
 links" on four selections and reads the URLs in the page that lists them. It fails on the

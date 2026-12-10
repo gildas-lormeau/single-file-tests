@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Selection in a container with a gap</title>
+<style>
+.flex { display: flex; flex-direction: column; gap: 40px; }
+.grid { display: grid; gap: 40px; }
+</style>
+</head>
+<body>
+<h1>Selection in a container with a gap</h1>
+<div class="flex"><p id="flex-before">FLEX_BEFORE</p><p id="flex-target">FLEX_SELECTED</p><p>FLEX_AFTER</p></div>
+<div class="grid"><p id="grid-before">GRID_BEFORE</p><p id="grid-target">GRID_SELECTED</p></div>
+<script>
+// both browsers hand back a range written by a script in the light DOM as it was written
+window.selectFixtureText = id => {
+	const textNode = document.getElementById(id).firstChild;
+	const range = document.createRange();
+	range.setStart(textNode, 0);
+	range.setEnd(textNode, textNode.data.length);
+	getSelection().removeAllRanges();
+	getSelection().addRange(range);
+	return getSelection().toString();
+};
+// the attributes SingleFile marks a selection and its flex containers with
+window.countSelectionMarks = () => document.querySelectorAll("[data-single-file-selected-content], [data-single-file-selected-text], [data-single-file-flex-gap]").length;
+</script>
+</body>
+</html>
