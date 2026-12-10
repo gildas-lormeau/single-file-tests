@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+	<style>.tint{fill:red}</style>
+	<defs><linearGradient id="shade"><stop offset="0" stop-color="lime"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+	<symbol id="icon" viewBox="0 0 10 10"><rect class="tint" width="5" height="10"/><rect x="5" width="5" height="10" fill="url(#shade)"/><image href="photo.png" width="2" height="2"/></symbol>
+	<symbol id="plain" viewBox="0 0 10 10"><circle class="tint" cx="5" cy="5" r="5"/></symbol>
+</svg>
