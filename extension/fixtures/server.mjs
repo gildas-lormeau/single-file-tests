@@ -26,6 +26,8 @@ const NO_CONTENT_PATH = "/no-content";
 // script and not an image because a save drops the scripts and fetches the images: with an image,
 // the save itself would wait for an answer that never comes.
 const PENDING_PATH = "/pending.js";
+// a resource that has moved: the answer sends the browser to the path given in "to"
+const REDIRECT_PATH = "/redirect";
 
 export { startFixtureServer };
 
@@ -54,6 +56,10 @@ function startFixtureServer() {
 		if (url.pathname == PENDING_PATH) {
 			pendingResponses.add(response);
 			response.on("close", () => pendingResponses.delete(response));
+			return;
+		}
+		if (url.pathname == REDIRECT_PATH) {
+			response.writeHead(302, { location: url.searchParams.get("to") || "/" }).end();
 			return;
 		}
 		if (url.pathname == TITLED_PATH) {

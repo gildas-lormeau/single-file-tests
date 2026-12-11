@@ -1,0 +1,9 @@
+@font-face {
+	font-family: "MovedFont";
+	src: url("moved-font.ttf") format("truetype");
+}
+
+#marker {
+	font-family: "MovedFont", serif;
+	background-image: url("moved-image.png");
+}
