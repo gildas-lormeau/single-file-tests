@@ -29,6 +29,7 @@ const SPEC_WEIGHTS = {
 	"autosave": 120,
 	"archive-builder": 64,
 	"pending-pause": 60,
+	"proof": 57,
 	"autosave-tabs": 55,
 	"autosave-navigation": 44,
 	"selection-in-shadow-root": 40,
