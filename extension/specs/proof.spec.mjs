@@ -14,11 +14,15 @@
 // which has no control in the options page. The public servers are never asked.
 //
 // The proof file is only written where the page is downloaded by the background. With another
-// destination nothing can be saved next to the page: the user is told so, and no hash is sent.
+// destination, or a page downloaded by a link in its tab, nothing can be saved next to the page.
+// The extension keeps a copy of every proof it makes (the page "Proofs of existence" lists them,
+// see proofs-page.spec.mjs), and this copy is then the only one: the tests read it through the
+// messages that page sends, and check it like a proof file.
 //
 // What the rig cannot do: answer the "Save as" dialog, so the second dialog that opens for the
 // proof file when the file name is confirmed is not covered.
 
+import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename, dirname, join } from "node:path";
@@ -38,7 +42,7 @@ const SUBFOLDER = "proofs";
 const SUBFOLDER_TEMPLATE = SUBFOLDER + "/{page-title}.{filename-extension}";
 const SAVED_PAGE_SCHEMES = ["http:", "https:", "file:"];
 const ERROR_BAR_TEXT = "(() => { const bar = document.querySelector(\"singlefile-error-bar\"); return bar && bar.shadowRoot ? bar.shadowRoot.textContent : \"\"; })()";
-const NOT_SAVED_MESSAGE = "The proof file cannot be saved with this destination";
+const OPTIONS_PAGE = "src/ui/pages/options.html";
 const NO_TIMESTAMP_MESSAGE = "no OpenTimestamps server gave a timestamp";
 
 export const name = "proof";
@@ -157,28 +161,26 @@ export async function run({ session, fixtures, test }) {
 		});
 
 		// Safari and Firefox for Android always save this way: the page is downloaded by a link
-		// in the tab, and the background cannot place a second file next to it
+		// in the tab, and the background cannot place a second file next to it. The proof is then
+		// kept by the extension only, where the page "Proofs of existence" gives it back.
 		for (const [label, format] of [["HTML", HTML_FORMAT], ["a self-extracting ZIP file", SELF_EXTRACTING_FORMAT]]) {
-			await test("a page saved as " + label + " in the foreground has no proof, the user is told and no hash is sent", async () => {
+			await test("a page saved as " + label + " in the foreground has its proof kept by the extension", async () => {
 				await setOptions({ ...format, ...proofOptions, backgroundSave: false });
 				try {
 					const saved = await savePage("proof-foreground", { expectedCount: 1, keepTab: true });
-					const errorText = await waitForError(saved.context);
+					const problem = saved.names.length == 1 && !saved.names[0].endsWith(PROOF_SUFFIX)
+						? await keptProofProblem(readFileSync(join(session.downloadDir, saved.names[0])))
+						: "expected the page alone, found " + JSON.stringify(saved.names);
+					const errorText = await session.evaluate(saved.context, ERROR_BAR_TEXT) || "";
 					await session.closeTab(saved.context);
-					if (saved.names.some(fileName => fileName.endsWith(PROOF_SUFFIX))) {
-						return "a proof was saved: " + JSON.stringify(saved.names);
-					}
-					if (calendar.requests.length) {
-						return "the calendar was asked " + calendar.requests.length + " time(s)";
-					}
-					return errorText.includes(NOT_SAVED_MESSAGE) ? undefined : "the user is not told, the message is " + JSON.stringify(errorText);
+					return problem || (errorText ? "an error is displayed: " + JSON.stringify(errorText) : undefined);
 				} finally {
 					await setOptions({ backgroundSave: true });
 				}
 			});
 		}
 
-		await test("with another destination the user is told and no hash is sent", async () => {
+		await test("with another destination the proof is kept by the extension", async () => {
 			const webDAV = await startWebDAVStub();
 			try {
 				await setOptions({ ...HTML_FORMAT, ...proofOptions, saveWithWebDAV: true, webDAVURL: webDAV.url, webDAVUser: "user", webDAVPassword: "password" });
@@ -186,21 +188,31 @@ export async function run({ session, fixtures, test }) {
 				calendar.requests.length = 0;
 				const context = await session.openTab(fixtures.titledURL(title("proof-webdav")));
 				await session.dispatch("save-page");
-				const errorText = await waitForError(context);
-				await session.closeTab(context);
+				const deadline = Date.now() + FILES_TIMEOUT;
+				while (Date.now() < deadline && !webDAV.uploads.length) {
+					await sleep(POLL_DELAY);
+				}
 				if (!webDAV.uploads.length) {
+					await session.closeTab(context);
 					return "the page was not uploaded";
 				}
-				if (webDAV.uploads.some(path => path.endsWith(PROOF_SUFFIX)) || listDownloads(session.downloadDir).length) {
-					return "a file was written beside the uploaded page: " + JSON.stringify([...webDAV.uploads, ...listDownloads(session.downloadDir)]);
+				const problem = await keptProofProblem(webDAV.uploads[0].body);
+				const errorText = await session.evaluate(context, ERROR_BAR_TEXT) || "";
+				await session.closeTab(context);
+				if (webDAV.uploads.some(({ path }) => path.endsWith(PROOF_SUFFIX)) || listDownloads(session.downloadDir).length) {
+					return "a file was written beside the uploaded page: " + JSON.stringify([...webDAV.uploads.map(({ path }) => path), ...listDownloads(session.downloadDir)]);
 				}
-				if (calendar.requests.length) {
-					return "the calendar was asked " + calendar.requests.length + " time(s)";
-				}
-				return errorText.includes(NOT_SAVED_MESSAGE) ? undefined : "the user is not told, the message is " + JSON.stringify(errorText);
+				return problem || (errorText ? "an error is displayed: " + JSON.stringify(errorText) : undefined);
 			} finally {
 				webDAV.close();
 			}
+		});
+
+		await test("the extension also keeps the proof of a page saved with its proof file", async () => {
+			await setOptions({ ...HTML_FORMAT, ...proofOptions });
+			const saved = await savePage("proof-kept");
+			const page = saved.names.find(fileName => !fileName.endsWith(PROOF_SUFFIX));
+			return proofProblem(saved) || await keptProofProblem(readFileSync(join(session.downloadDir, page)));
 		});
 	} finally {
 		// the defaults again, auto-save options included
@@ -251,6 +263,38 @@ export async function run({ session, fixtures, test }) {
 		return errorText;
 	}
 
+	// The proof the extension kept for these bytes: it is found by the hash of the file, holds its
+	// digest and leads to the commitment of the calendar. It is stored once the calendar answered,
+	// after the page is written, hence the wait.
+	async function keptProofProblem(fileBytes) {
+		const digest = sha256(fileBytes).toString("hex");
+		const context = await session.openTab(session.singlefileURL(OPTIONS_PAGE));
+		try {
+			const deadline = Date.now() + ERROR_TIMEOUT;
+			let keptProof;
+			while (Date.now() < deadline && !keptProof) {
+				const proofs = JSON.parse(await session.evaluate(context, "browser.runtime.sendMessage({ method: \"proofs.getProofs\" }).then(proofs => JSON.stringify(proofs))"));
+				keptProof = proofs.find(({ hash }) => hash == digest);
+				if (!keptProof) {
+					await sleep(POLL_DELAY);
+				}
+			}
+			if (!keptProof) {
+				return "the extension keeps no proof of the saved file";
+			}
+			const { data } = JSON.parse(await session.evaluate(context, "browser.runtime.sendMessage({ method: \"proofs.getData\", id: " + JSON.stringify(keptProof.id) + " }).then(result => JSON.stringify(result))"));
+			const proof = readProof(Buffer.from(data));
+			if (proof.digest.toString("hex") != digest) {
+				return "the kept proof holds the digest " + proof.digest.toString("hex") + ", the saved file has " + digest;
+			}
+			const commitments = calendar.requests.map(request => request.message.toString("hex"));
+			const messages = proof.attestations.map(attestation => attestation.message.toString("hex"));
+			return messages.length && messages.every(message => commitments.includes(message)) ? undefined : "the kept proof does not lead to what the calendar committed to";
+		} finally {
+			await session.closeTab(context);
+		}
+	}
+
 	// A page and its proof: the proof is named after the page, holds the digest of the file and
 	// leads to the commitment of the calendar.
 	function proofProblem({ names }) {
@@ -299,9 +343,10 @@ function startWebDAVStub() {
 	const uploads = [];
 	const server = createServer((request, response) => {
 		if (request.method == "PUT") {
-			request.on("data", () => { });
+			const chunks = [];
+			request.on("data", chunk => chunks.push(chunk));
 			request.on("end", () => {
-				uploads.push(decodeURIComponent(request.url));
+				uploads.push({ path: decodeURIComponent(request.url), body: Buffer.concat(chunks) });
 				response.writeHead(201).end();
 			});
 		} else {

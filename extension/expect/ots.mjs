@@ -10,10 +10,16 @@ import { Buffer } from "node:buffer";
 
 const HEADER_MAGIC = Buffer.concat([Buffer.from([0x00]), Buffer.from("OpenTimestamps"), Buffer.from([0x00, 0x00]), Buffer.from("Proof"), Buffer.from([0x00, 0xbf, 0x89, 0xe2, 0xe8, 0x84, 0xe8, 0x92, 0x94])]);
 const PENDING_ATTESTATION_TAG = Buffer.from("83dfe30d2ef90c8e", "hex");
+const BITCOIN_ATTESTATION_TAG = Buffer.from("0588960d73d71901", "hex");
+// 834616 in the variable-length encoding of the format
+const BLOCK_HEIGHT = 834616;
+const BLOCK_HEIGHT_BYTES = Buffer.from([0xb8, 0xf8, 0x32]);
+const NODE_LENGTH = 32;
+const TIMESTAMP_PATH_PREFIX = "/timestamp/";
 const DIGEST_LENGTH = 32;
 const SUFFIX_LENGTH = 8;
 
-export { readProof, startCalendar, sha256 };
+export { readProof, startCalendar, sha256, BLOCK_HEIGHT };
 
 function sha256(data) {
 	return createHash("sha256").update(data).digest();
@@ -52,10 +58,14 @@ function readProof(proof) {
 		if (tag == 0x00) {
 			const attestationTag = readBytes(8);
 			const payload = readVarBytes();
-			if (!attestationTag.equals(PENDING_ATTESTATION_TAG)) {
+			if (attestationTag.equals(PENDING_ATTESTATION_TAG)) {
+				attestations.push({ message, url: payload.subarray(1, 1 + payload[0]).toString() });
+			} else if (attestationTag.equals(BITCOIN_ATTESTATION_TAG)) {
+				// the height is only compared with the one the calendar of the tests writes
+				attestations.push({ message, height: payload.equals(BLOCK_HEIGHT_BYTES) ? BLOCK_HEIGHT : undefined });
+			} else {
 				throw new Error("unexpected attestation " + attestationTag.toString("hex"));
 			}
-			attestations.push({ message, url: payload.subarray(1, 1 + payload[0]).toString() });
 		} else if (tag == 0xf0) {
 			readTimestamp(Buffer.concat([message, readVarBytes()]));
 		} else if (tag == 0xf1) {
@@ -84,13 +94,35 @@ function readProof(proof) {
 	return { version, hashTag, digest, attestations };
 }
 
-// getResponse replaces the answer of the server for the cases where it misbehaves
+// getResponse replaces the answer of the server for the cases where it misbehaves.
+//
+// A proof is pending until its commitment is in a Bitcoin block. The server is asked for the rest
+// of the path with a GET of the commitment: it answers 404, as a public calendar does while the
+// block is not there, until confirm() is called. It then answers with a path like the one to a
+// block (two levels of a tree of SHA-256 and the attestation of a block) and keeps in `roots`
+// where each path leads.
 async function startCalendar({ getResponse } = {}) {
-	const requests = [];
+	const requests = [], upgradeRequests = [], roots = [];
+	let confirmed = false;
 	const server = createServer((request, response) => {
 		const chunks = [];
 		request.on("data", chunk => chunks.push(chunk));
 		request.on("end", () => {
+			if (request.method == "GET") {
+				upgradeRequests.push({ path: request.url, headers: request.headers });
+				if (confirmed && request.url.startsWith(TIMESTAMP_PATH_PREFIX)) {
+					const message = Buffer.from(request.url.slice(TIMESTAMP_PATH_PREFIX.length), "hex");
+					const left = randomBytes(NODE_LENGTH), right = randomBytes(NODE_LENGTH);
+					roots.push(sha256(Buffer.concat([sha256(Buffer.concat([left, message])), right])));
+					response.writeHead(200, { "content-type": "application/vnd.opentimestamps.v1" }).end(Buffer.concat([
+						Buffer.from([0xf1, NODE_LENGTH]), left, Buffer.from([0x08]), Buffer.from([0xf0, NODE_LENGTH]), right, Buffer.from([0x08]),
+						Buffer.from([0x00]), BITCOIN_ATTESTATION_TAG, Buffer.from([BLOCK_HEIGHT_BYTES.length]), BLOCK_HEIGHT_BYTES
+					]));
+				} else {
+					response.writeHead(404).end("Pending confirmation in Bitcoin blockchain");
+				}
+				return;
+			}
 			const commitment = Buffer.concat(chunks);
 			const suffix = randomBytes(SUFFIX_LENGTH);
 			const url = "http://127.0.0.1:" + server.address().port;
@@ -108,6 +140,9 @@ async function startCalendar({ getResponse } = {}) {
 	return {
 		url: "http://127.0.0.1:" + server.address().port,
 		requests,
+		upgradeRequests,
+		roots,
+		confirm: (value = true) => confirmed = value,
 		close: () => new Promise(resolve => server.close(resolve))
 	};
 }

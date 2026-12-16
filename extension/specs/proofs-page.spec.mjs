@@ -1,0 +1,287 @@
+// Level 2 spec: the page "Proofs of existence" lists the OpenTimestamps proofs the extension made
+// and keeps, completes them, gives them back and finds the proof of a file.
+//
+// A proof is pending when it is made: it only says that calendar servers promised to put a value
+// in a Bitcoin block. The rest of the path exists a few hours later, and an extension cannot write
+// it into a file already on disk. So the extension keeps a copy of each proof, and this page asks
+// the servers for the rest when it opens (there is no timer: the extension has no "alarms"
+// permission) and on "Check now". For a page saved in the foreground or to another destination,
+// the copy is the only proof there is, which makes giving it back the point of the page.
+//
+// The calendar is a local server (expect/ots.mjs) that has nothing more until confirm() is called,
+// like a public one before the block. Each proof read here is executed by a reader that shares no
+// code with the extension: the checks are on where it leads, not on what the page displays alone.
+//
+// What the rig cannot do:
+// - open the file dialog of "Check a file...". The file is given to the hidden file input of the
+//   page, which is what the dialog fills, and the "change" event it fires is dispatched;
+// - answer the confirmation of "Remove all", a dialog of the browser. window.confirm is replaced
+//   in the page for the test that accepts it and the one that refuses it;
+// - open a private window, so "the proofs of private pages are not kept" is not covered.
+
+import { Buffer } from "node:buffer";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { clearDownloads, listDownloads } from "../expect/saved-page.mjs";
+import { readProof, startCalendar, sha256, BLOCK_HEIGHT } from "../expect/ots.mjs";
+
+const PROOFS_PAGE = "src/ui/pages/proofs.html";
+const PROOF_SUFFIX = ".ots";
+const EXPORT_FILENAME = "singlefile-proofs.zip";
+const HTML_FORMAT = { compressContent: false };
+const TIMEOUT = 30000;
+const QUIET_PERIOD = 1000;
+const POLL_DELAY = 125;
+const ROWS = "JSON.stringify(Array.from(document.querySelectorAll(\"#proofsTable .proof-row[data-hash]\")).map(row => ({ hash: row.dataset.hash, name: row.querySelector(\".proof-name\").textContent, " +
+	"url: row.querySelector(\".proof-url\").textContent, state: row.querySelector(\".proof-state span\").textContent, matched: row.classList.contains(\"proof-match\") })))";
+const PENDING_STATE = "pending";
+const COMPLETE_STATE = "complete (Bitcoin block " + BLOCK_HEIGHT + ")";
+const MATCH_TEXT = "The file is the one of the proof made on";
+const NO_MATCH_TEXT = "No proof matches this file";
+const NO_PROOFS_TEXT = "No proofs";
+const ZIP_SIGNATURE = "PK";
+
+export const name = "proofs-page";
+export const level = 2;
+
+export async function run({ session, fixtures, test }) {
+	const calendar = await startCalendar();
+	const proofOptions = { ...HTML_FORMAT, addProof: true, proofMethod: "opentimestamps", proofCalendarUrls: [calendar.url] };
+	let sequence = 0, firstPage, secondPage;
+	try {
+		await session.closeTab(await session.importSettings(proofOptions));
+		await clearProofs();
+
+		await test("a saved page is listed with its title, its address and the pending state", async () => {
+			firstPage = await savePage();
+			const proofs = await openProofsPage();
+			try {
+				const rows = await waitForRows(proofs, rows => rows.length == 1);
+				if (rows.length != 1) {
+					return "expected one proof, the page lists " + JSON.stringify(rows);
+				}
+				const [row] = rows;
+				const problems = [];
+				if (row.hash != firstPage.digest) {
+					problems.push("the proof listed is not the one of the saved file");
+				}
+				if (row.name != firstPage.title || row.url != firstPage.url) {
+					problems.push("the row shows " + JSON.stringify([row.name, row.url]));
+				}
+				if (row.state != PENDING_STATE) {
+					problems.push("the state is " + JSON.stringify(row.state));
+				}
+				return problems.join("; ") || undefined;
+			} finally {
+				await session.closeTab(proofs);
+			}
+		});
+
+		await test("the page asks the calendar for the rest of the proof when it opens", async () => {
+			calendar.upgradeRequests.length = 0;
+			const proofs = await openProofsPage();
+			try {
+				await waitFor(() => calendar.upgradeRequests.length, Boolean);
+				const expectedPath = "/timestamp/" + calendar.requests[calendar.requests.length - 1].message.toString("hex");
+				if (!calendar.upgradeRequests.some(({ path }) => path == expectedPath)) {
+					return "the calendar was asked " + JSON.stringify(calendar.upgradeRequests.map(({ path }) => path)) + ", expected " + expectedPath;
+				}
+				// the calendar has nothing yet: the proof stays pending and nothing is reported
+				await sleep(QUIET_PERIOD);
+				const [row] = await readRows(proofs);
+				const errorText = await session.evaluate(proofs, "document.getElementById(\"errorLabel\").hidden ? \"\" : document.getElementById(\"errorLabel\").textContent");
+				return row.state == PENDING_STATE && !errorText ? undefined : "the state is " + JSON.stringify(row.state) + ", the error is " + JSON.stringify(errorText);
+			} finally {
+				await session.closeTab(proofs);
+			}
+		});
+
+		await test("the proof is complete once the calendar has the block, and \"Check now\" asks for it", async () => {
+			const proofs = await openProofsPage();
+			try {
+				await waitForRows(proofs, rows => rows.length == 1);
+				calendar.confirm();
+				await session.click(proofs, "#checkButton");
+				const rows = await waitForRows(proofs, rows => rows.length == 1 && rows[0].state == COMPLETE_STATE);
+				if (rows[0].state != COMPLETE_STATE) {
+					return "the state is " + JSON.stringify(rows[0].state);
+				}
+				// nothing is left to ask for
+				const disabled = await waitFor(() => session.evaluate(proofs, "document.getElementById(\"checkButton\").disabled"), Boolean);
+				return disabled ? undefined : "\"Check now\" is still enabled with no pending proof";
+			} finally {
+				await session.closeTab(proofs);
+			}
+		});
+
+		await test("the proof downloaded from the page is the complete proof of the saved file", async () => {
+			const proofs = await openProofsPage();
+			try {
+				await waitForRows(proofs, rows => rows.length == 1);
+				clearDownloads(session.downloadDir);
+				await session.click(proofs, "#proofsTable .proof-buttons button");
+				const [fileName] = await waitForFiles(1);
+				if (fileName != firstPage.fileName + PROOF_SUFFIX) {
+					return "the downloaded file is " + JSON.stringify(fileName) + ", expected " + JSON.stringify(firstPage.fileName + PROOF_SUFFIX);
+				}
+				const proof = readProof(readFileSync(join(session.downloadDir, fileName)));
+				if (proof.digest.toString("hex") != firstPage.digest) {
+					return "the proof holds the digest " + proof.digest.toString("hex") + ", the saved file has " + firstPage.digest;
+				}
+				const roots = calendar.roots.map(root => root.toString("hex"));
+				const blocks = proof.attestations.filter(attestation => attestation.height == BLOCK_HEIGHT);
+				return blocks.length && blocks.every(attestation => roots.includes(attestation.message.toString("hex"))) ? undefined : "the proof does not lead to the block the calendar committed to";
+			} finally {
+				await session.closeTab(proofs);
+			}
+		});
+
+		await test("\"Check a file...\" finds the proof of a saved page and tells when there is none", async () => {
+			calendar.confirm(false);
+			secondPage = await savePage();
+			const proofs = await openProofsPage();
+			try {
+				await waitForRows(proofs, rows => rows.length == 2);
+				await chooseFile(proofs, firstPage.bytes);
+				const matchText = await waitFor(() => messageText(proofs), Boolean);
+				const matchedRows = (await readRows(proofs)).filter(row => row.matched);
+				const problems = [];
+				if (!matchText.includes(MATCH_TEXT)) {
+					problems.push("for a saved page the message is " + JSON.stringify(matchText));
+				}
+				if (matchedRows.length != 1 || matchedRows[0].hash != firstPage.digest) {
+					problems.push("the row shown for the file is " + JSON.stringify(matchedRows.map(row => row.name)));
+				}
+				// one byte more: the file is no longer the one that was saved
+				await chooseFile(proofs, Buffer.concat([firstPage.bytes, Buffer.from(" ")]));
+				const noMatchText = await waitFor(() => messageText(proofs), text => text != matchText);
+				if (!noMatchText.includes(NO_MATCH_TEXT)) {
+					problems.push("for a modified page the message is " + JSON.stringify(noMatchText));
+				}
+				if ((await readRows(proofs)).some(row => row.matched)) {
+					problems.push("a row is still shown for the modified page");
+				}
+				return problems.join("; ") || undefined;
+			} finally {
+				await session.closeTab(proofs);
+			}
+		});
+
+		await test("\"Export all\" downloads the proofs in one ZIP file", async () => {
+			const proofs = await openProofsPage();
+			try {
+				await waitForRows(proofs, rows => rows.length == 2);
+				clearDownloads(session.downloadDir);
+				await session.click(proofs, "#exportButton");
+				const [fileName] = await waitForFiles(1);
+				if (fileName != EXPORT_FILENAME) {
+					return "the downloaded file is " + JSON.stringify(fileName);
+				}
+				const content = readFileSync(join(session.downloadDir, fileName)).toString("latin1");
+				const missing = [firstPage, secondPage].map(page => Buffer.from(page.fileName + PROOF_SUFFIX).toString("latin1")).filter(entryName => !content.includes(entryName));
+				return content.startsWith(ZIP_SIGNATURE) && !missing.length ? undefined : "the ZIP file does not hold " + JSON.stringify(missing);
+			} finally {
+				await session.closeTab(proofs);
+			}
+		});
+
+		await test("a proof is removed with its button, and all of them only once confirmed", async () => {
+			const proofs = await openProofsPage();
+			try {
+				await waitForRows(proofs, rows => rows.length == 2);
+				// the first row is the most recent proof
+				await session.click(proofs, "#proofsTable .proof-row[data-hash] .proof-buttons button:last-child");
+				let rows = await waitForRows(proofs, rows => rows.length == 1);
+				if (rows.length != 1 || rows[0].hash != firstPage.digest) {
+					return "after removing the last proof the page lists " + JSON.stringify(rows.map(row => row.name));
+				}
+				await session.evaluate(proofs, "(() => { window.confirm = () => false; return \"\"; })()");
+				await session.click(proofs, "#removeAllButton");
+				await sleep(QUIET_PERIOD);
+				rows = await readRows(proofs);
+				if (rows.length != 1) {
+					return "the proofs were removed without the confirmation";
+				}
+				await session.evaluate(proofs, "(() => { window.confirm = () => true; return \"\"; })()");
+				await session.click(proofs, "#removeAllButton");
+				rows = await waitForRows(proofs, rows => !rows.length);
+				const emptyText = await session.evaluate(proofs, "document.getElementById(\"proofsTable\").textContent");
+				return !rows.length && emptyText.includes(NO_PROOFS_TEXT) ? undefined : "after \"Remove all\" the page shows " + JSON.stringify(emptyText.slice(0, 80));
+			} finally {
+				await session.closeTab(proofs);
+			}
+		});
+	} finally {
+		await clearProofs();
+		await session.closeTab(await session.importSettings({}));
+		await calendar.close();
+	}
+
+	async function savePage() {
+		sequence++;
+		const title = "proofs-page-" + sequence;
+		const url = fixtures.titledURL(title);
+		clearDownloads(session.downloadDir);
+		const context = await session.openTab(url);
+		await session.dispatch("save-page");
+		const names = await waitForFiles(2);
+		await session.closeTab(context);
+		const fileName = names.find(name => !name.endsWith(PROOF_SUFFIX));
+		if (names.length != 2 || !fileName) {
+			throw new Error("expected a page and its proof, found " + JSON.stringify(names));
+		}
+		const bytes = readFileSync(join(session.downloadDir, fileName));
+		return { title, url, fileName, bytes, digest: sha256(bytes).toString("hex") };
+	}
+
+	async function waitForFiles(expectedCount) {
+		const deadline = Date.now() + TIMEOUT;
+		while (Date.now() < deadline && listDownloads(session.downloadDir).length < expectedCount) {
+			await sleep(POLL_DELAY);
+		}
+		await sleep(QUIET_PERIOD);
+		return listDownloads(session.downloadDir);
+	}
+
+	function openProofsPage() {
+		return session.openTab(session.singlefileURL(PROOFS_PAGE));
+	}
+
+	async function clearProofs() {
+		const context = await openProofsPage();
+		await session.evaluate(context, "browser.runtime.sendMessage({ method: \"proofs.clear\" }).then(() => \"\")");
+		await session.closeTab(context);
+	}
+
+	async function readRows(context) {
+		return JSON.parse(await session.evaluate(context, ROWS));
+	}
+
+	function waitForRows(context, accept) {
+		return waitFor(() => readRows(context), accept);
+	}
+
+	function messageText(context) {
+		return session.evaluate(context, "document.getElementById(\"messageLabel\").hidden ? \"\" : document.getElementById(\"messageLabel\").textContent");
+	}
+
+	async function chooseFile(context, bytes) {
+		await session.evaluate(context, "(() => { const bytes = Uint8Array.from(atob(" + JSON.stringify(bytes.toString("base64")) + "), character => character.charCodeAt(0)); " +
+			"const transfer = new DataTransfer(); transfer.items.add(new File([bytes], \"page.html\")); const input = document.getElementById(\"fileInput\"); " +
+			"input.files = transfer.files; input.dispatchEvent(new Event(\"change\", { bubbles: true })); return \"\"; })()");
+	}
+}
+
+async function waitFor(read, accept) {
+	const deadline = Date.now() + TIMEOUT;
+	let value = await read();
+	while (!accept(value) && Date.now() < deadline) {
+		await sleep(POLL_DELAY);
+		value = await read();
+	}
+	return value;
+}
+
+function sleep(delay) {
+	return new Promise(resolve => setTimeout(resolve, delay));
+}
