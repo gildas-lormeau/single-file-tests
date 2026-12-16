@@ -18,6 +18,7 @@ const NODE_LENGTH = 32;
 const TIMESTAMP_PATH_PREFIX = "/timestamp/";
 const DIGEST_LENGTH = 32;
 const SUFFIX_LENGTH = 8;
+const LOOPBACK_ADDRESS = "127.0.0.1";
 
 export { readProof, startCalendar, sha256, BLOCK_HEIGHT };
 
@@ -105,7 +106,10 @@ function readProof(proof) {
 //
 // getUpgradeResponse replaces the answer to that GET: `{ status }` for a server that fails, and
 // `{ hang: true }` for one that takes the request and never answers.
-async function startCalendar({ getResponse, getUpgradeResponse } = {}) {
+//
+// hostname is the name the server gives itself in the proofs, and in `url`. It listens on the
+// loopback address, which the browsers also reach under any name ending with ".localhost".
+async function startCalendar({ getResponse, getUpgradeResponse, hostname = LOOPBACK_ADDRESS } = {}) {
 	const requests = [], upgradeRequests = [], roots = [];
 	let confirmed = false;
 	const server = createServer((request, response) => {
@@ -137,7 +141,7 @@ async function startCalendar({ getResponse, getUpgradeResponse } = {}) {
 			}
 			const commitment = Buffer.concat(chunks);
 			const suffix = randomBytes(SUFFIX_LENGTH);
-			const url = "http://127.0.0.1:" + server.address().port;
+			const url = "http://" + hostname + ":" + server.address().port;
 			const payload = Buffer.concat([Buffer.from([url.length]), Buffer.from(url)]);
 			const timestamp = Buffer.concat([
 				Buffer.from([0xf0, SUFFIX_LENGTH]), suffix, Buffer.from([0x08]),
@@ -151,9 +155,10 @@ async function startCalendar({ getResponse, getUpgradeResponse } = {}) {
 			response.writeHead(status, { "content-type": "application/vnd.opentimestamps.v1" }).end(body);
 		});
 	});
-	await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+	await new Promise(resolve => server.listen(0, LOOPBACK_ADDRESS, resolve));
 	return {
-		url: "http://127.0.0.1:" + server.address().port,
+		url: "http://" + hostname + ":" + server.address().port,
+		port: server.address().port,
 		requests,
 		upgradeRequests,
 		roots,

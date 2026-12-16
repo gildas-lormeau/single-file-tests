@@ -22,6 +22,12 @@
 // than a day ago once the proof is older than a day, and a check stops asking a server that failed
 // three times. "Check now" is the user asking: it does not wait, but it also gives up on a server.
 //
+// The servers a proof names are only asked when they are in a list of patterns, such as
+// "https://*.calendar.opentimestamps.org" for the public ones. Chromium writes the "*" of a host
+// name as "%2A" when it parses an address, and no pattern matched there: the Manifest V3 extension
+// could not complete any proof (single-file-core 1.32.0, found with a real proof). The other tests
+// allow their calendar by its exact address, so one test allows it by a pattern only.
+//
 // What the rig cannot do:
 // - open the file dialog of "Check a file...". The file is given to the hidden file input of the
 //   page, which is what the dialog fills, and the "change" event it fires is dispatched;
@@ -59,6 +65,8 @@ const AGE_SHIFT = 2 * HOUR;
 const DAY_SHIFT = 25 * HOUR;
 const MAX_SERVER_FAILURES = 3;
 const COPIES = 5;
+const WILDCARD_CALENDAR_HOSTNAME = "calendar.localhost";
+const WILDCARD_CALENDAR_PATTERN = "http://*.localhost:";
 const FAILURES_TEXT = "Some servers could not be asked";
 // single-file-core gives up on a request after 15 seconds
 const REQUEST_TIMEOUT = 15000;
@@ -413,6 +421,31 @@ export async function run({ session, fixtures, test }) {
 			} finally {
 				upgradeResponse = undefined;
 				await session.closeTab(proofs);
+			}
+		});
+
+		await test("a server allowed by a pattern with a wildcard is asked", async () => {
+			await clearProofs();
+			const namedCalendar = await startCalendar({ hostname: WILDCARD_CALENDAR_HOSTNAME });
+			try {
+				await session.closeTab(await session.importSettings({ ...proofOptions, proofCalendarUrls: [namedCalendar.url] }));
+				await savePage();
+				// the proof keeps the address it was made with: the pattern replaces it
+				await editProofs("record.calendarUrls = [" + JSON.stringify(WILDCARD_CALENDAR_PATTERN + namedCalendar.port) + "]");
+				namedCalendar.confirm();
+				const proofs = await openProofsPage();
+				try {
+					await waitForRows(proofs, rows => rows.length == 1);
+					await session.click(proofs, "#checkButton");
+					const rows = await waitForRows(proofs, rows => rows.length == 1 && rows[0].state == COMPLETE_STATE);
+					const errorText = await errorLabelText(proofs);
+					return rows.length == 1 && rows[0].state == COMPLETE_STATE ? undefined : "the state is " + JSON.stringify(rows.map(row => row.state)) + ", the message is " + JSON.stringify(errorText);
+				} finally {
+					await session.closeTab(proofs);
+				}
+			} finally {
+				await namedCalendar.close();
+				await session.closeTab(await session.importSettings(proofOptions));
 			}
 		});
 	} finally {
