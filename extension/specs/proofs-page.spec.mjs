@@ -17,6 +17,11 @@
 // page names the server, and a later check completes it. Nothing else tells the user why a proof
 // is still pending after a day.
 //
+// The public servers run on donations, and a proof whose server is gone stays pending for ever. So
+// the automatic check does not ask again for a proof it asked for less than an hour ago, or less
+// than a day ago once the proof is older than a day, and a check stops asking a server that failed
+// three times. "Check now" is the user asking: it does not wait, but it also gives up on a server.
+//
 // What the rig cannot do:
 // - open the file dialog of "Check a file...". The file is given to the hidden file input of the
 //   page, which is what the dialog fills, and the "change" event it fires is dispatched;
@@ -32,6 +37,7 @@ import { clearDownloads, listDownloads } from "../expect/saved-page.mjs";
 import { readProof, startCalendar, sha256, BLOCK_HEIGHT } from "../expect/ots.mjs";
 
 const PROOFS_PAGE = "src/ui/pages/proofs.html";
+const OPTIONS_PAGE = "src/ui/pages/options.html";
 const PROOF_SUFFIX = ".ots";
 const EXPORT_FILENAME = "singlefile-proofs.zip";
 const HTML_FORMAT = { compressContent: false };
@@ -48,7 +54,11 @@ const NO_PROOFS_TEXT = "No proofs";
 const ZIP_SIGNATURE = "PK";
 const DATABASE_NAME = "single-file-proofs";
 const STORE_NAME = "proofs";
-const AGE_SHIFT = 2 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const AGE_SHIFT = 2 * HOUR;
+const DAY_SHIFT = 25 * HOUR;
+const MAX_SERVER_FAILURES = 3;
+const COPIES = 5;
 const FAILURES_TEXT = "Some servers could not be asked";
 // single-file-core gives up on a request after 15 seconds
 const REQUEST_TIMEOUT = 15000;
@@ -333,6 +343,78 @@ export async function run({ session, fixtures, test }) {
 				await session.closeTab(proofs);
 			}
 		});
+
+		await test("opening the page asks at most once per hour for a proof, \"Check now\" does not wait", async () => {
+			await clearProofs();
+			calendar.confirm(false);
+			await savePage();
+			await ageProofs();
+			const problems = [];
+			if (await requestsOnOpening() != 1) {
+				problems.push("the first opening asked " + calendar.upgradeRequests.length + " time(s), expected 1");
+			}
+			if (await requestsOnOpening() != 0) {
+				problems.push("the second opening asked " + calendar.upgradeRequests.length + " time(s), expected 0");
+			}
+			if (await requestsOnOpening({ click: true }) != 1) {
+				problems.push("\"Check now\" asked " + calendar.upgradeRequests.length + " time(s), expected 1");
+			}
+			if (await requestsOnOpening() != 0) {
+				problems.push("the opening after \"Check now\" asked " + calendar.upgradeRequests.length + " time(s), expected 0");
+			}
+			await editProofs("record.lastCheckDate = Date.now() - " + (HOUR + 60000));
+			if (await requestsOnOpening() != 1) {
+				problems.push("an hour later the opening asked " + calendar.upgradeRequests.length + " time(s), expected 1");
+			}
+			return problems.join("; ") || undefined;
+		});
+
+		// the proof of the test before, now older than a day
+		await test("opening the page asks at most once per day for a proof older than a day", async () => {
+			await editProofs("record.date -= " + DAY_SHIFT + "; record.lastCheckDate = Date.now() - " + AGE_SHIFT);
+			const problems = [];
+			if (await requestsOnOpening() != 0) {
+				problems.push("two hours after the last check the opening asked " + calendar.upgradeRequests.length + " time(s), expected 0");
+			}
+			await editProofs("record.lastCheckDate = Date.now() - " + DAY_SHIFT);
+			if (await requestsOnOpening() != 1) {
+				problems.push("a day after the last check the opening asked " + calendar.upgradeRequests.length + " time(s), expected 1");
+			}
+			return problems.join("; ") || undefined;
+		});
+
+		await test("a check stops asking a server that failed three times, and the next check asks it again", async () => {
+			await clearProofs();
+			calendar.confirm();
+			await savePage();
+			await copyProofs(COPIES - 1);
+			upgradeResponse = { status: 503 };
+			const proofs = await openProofsPage();
+			try {
+				await waitForRows(proofs, rows => rows.length == COPIES);
+				calendar.upgradeRequests.length = 0;
+				await session.click(proofs, "#checkButton");
+				const errorText = await waitFor(() => errorLabelText(proofs), Boolean);
+				await waitFor(() => session.evaluate(proofs, "document.getElementById(\"checkButton\").disabled"), disabled => !disabled);
+				const problems = [];
+				if (calendar.upgradeRequests.length != MAX_SERVER_FAILURES) {
+					problems.push("the failing server was asked " + calendar.upgradeRequests.length + " time(s) for " + COPIES + " proofs, expected " + MAX_SERVER_FAILURES);
+				}
+				if (!errorText.includes(FAILURES_TEXT) || errorText.split(calendar.url).length != 2) {
+					problems.push("the message is " + JSON.stringify(errorText));
+				}
+				upgradeResponse = undefined;
+				await session.click(proofs, "#checkButton");
+				const rows = await waitForRows(proofs, rows => rows.length == COPIES && rows.every(row => row.state == COMPLETE_STATE));
+				if (!rows.every(row => row.state == COMPLETE_STATE)) {
+					problems.push("once the server is back the states are " + JSON.stringify(rows.map(row => row.state)));
+				}
+				return problems.join("; ") || undefined;
+			} finally {
+				upgradeResponse = undefined;
+				await session.closeTab(proofs);
+			}
+		});
 	} finally {
 		await clearProofs();
 		await session.closeTab(await session.importSettings({}));
@@ -375,16 +457,52 @@ export async function run({ session, fixtures, test }) {
 		await session.closeTab(context);
 	}
 
-	// Makes the kept proofs two hours older. Nothing in the extension changes the date of a proof,
-	// so it is written in its database, which the pages of the extension share with the background.
-	async function ageProofs() {
-		const context = await openProofsPage();
+	// Makes the kept proofs two hours older.
+	function ageProofs() {
+		return editProofs("record.date -= " + AGE_SHIFT);
+	}
+
+	// Changes each kept proof with a statement on `record`. Nothing in the extension changes the
+	// date of a proof or the date it was last asked for, so they are written in its database,
+	// which the pages of the extension share with the background. The page used is not the page
+	// "Proofs of existence": opening that one is what the tests measure.
+	function editProofs(statement) {
+		return writeProofs("store.openCursor().onsuccess = event => { const cursor = event.target.result; " +
+			"if (cursor) { const record = cursor.value; " + statement + "; cursor.update(record); cursor.continue(); } };");
+	}
+
+	// Adds copies of the kept proofs, each under a hash of its own.
+	function copyProofs(count) {
+		return writeProofs("store.getAll().onsuccess = event => { for (let index = 0; index < " + count + "; index++) { " +
+			"event.target.result.forEach(record => store.add(Object.assign({}, record, { hash: index.toString(16).padStart(64, \"0\"), title: record.title + \" copy \" + index }))); } };");
+	}
+
+	async function writeProofs(statements) {
+		const context = await session.openTab(session.singlefileURL(OPTIONS_PAGE));
 		await session.evaluate(context, "new Promise((resolve, reject) => { const request = indexedDB.open(" + JSON.stringify(DATABASE_NAME) + "); request.onerror = () => reject(request.error); " +
 			"request.onsuccess = () => { const transaction = request.result.transaction(" + JSON.stringify(STORE_NAME) + ", \"readwrite\"); " +
-			"transaction.objectStore(" + JSON.stringify(STORE_NAME) + ").openCursor().onsuccess = event => { const cursor = event.target.result; " +
-			"if (cursor) { cursor.update(Object.assign(cursor.value, { date: cursor.value.date - " + AGE_SHIFT + " })); cursor.continue(); } }; " +
+			"const store = transaction.objectStore(" + JSON.stringify(STORE_NAME) + "); " + statements + " " +
 			"transaction.oncomplete = () => { request.result.close(); resolve(\"\"); }; transaction.onerror = () => reject(transaction.error); }; })");
 		await session.closeTab(context);
+	}
+
+	// The number of requests the calendar received because the page was opened, or because "Check
+	// now" was pressed in it when `click` is set. The page is given the time to ask.
+	async function requestsOnOpening({ click = false } = {}) {
+		calendar.upgradeRequests.length = 0;
+		const proofs = await openProofsPage();
+		try {
+			await waitForRows(proofs, rows => rows.length > 0);
+			await sleep(QUIET_PERIOD * 2);
+			if (click) {
+				calendar.upgradeRequests.length = 0;
+				await session.click(proofs, "#checkButton");
+				await sleep(QUIET_PERIOD * 2);
+			}
+			return calendar.upgradeRequests.length;
+		} finally {
+			await session.closeTab(proofs);
+		}
 	}
 
 	async function readRows(context) {
