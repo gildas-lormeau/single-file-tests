@@ -130,7 +130,7 @@ export async function run({ session, fixtures, test }) {
 			try {
 				await waitForRows(proofs, rows => rows.length == 1);
 				calendar.confirm();
-				await session.click(proofs, "#checkButton");
+				await pressCheckButton(proofs);
 				const rows = await waitForRows(proofs, rows => rows.length == 1 && rows[0].state == COMPLETE_STATE);
 				if (rows[0].state != COMPLETE_STATE) {
 					return "the state is " + JSON.stringify(rows[0].state);
@@ -265,7 +265,7 @@ export async function run({ session, fixtures, test }) {
 			const proofs = await openProofsPage();
 			try {
 				await waitForRows(proofs, rows => rows.length == 1);
-				await session.click(proofs, "#checkButton");
+				await pressCheckButton(proofs);
 				const errorText = await waitFor(() => errorLabelText(proofs), Boolean);
 				let rows = await readRows(proofs);
 				const problems = [];
@@ -276,8 +276,7 @@ export async function run({ session, fixtures, test }) {
 					problems.push("after the failure the page lists " + JSON.stringify(rows.map(row => row.state)));
 				}
 				upgradeResponse = undefined;
-				await waitFor(() => session.evaluate(proofs, "document.getElementById(\"checkButton\").disabled"), disabled => !disabled);
-				await session.click(proofs, "#checkButton");
+				await pressCheckButton(proofs);
 				rows = await waitForRows(proofs, rows => rows.length == 1 && rows[0].state == COMPLETE_STATE);
 				if (rows.length != 1 || rows[0].state != COMPLETE_STATE) {
 					problems.push("once the server is back the state is " + JSON.stringify(rows.map(row => row.state)));
@@ -306,7 +305,7 @@ export async function run({ session, fixtures, test }) {
 			const proofs = await openProofsPage();
 			try {
 				await waitForRows(proofs, rows => rows.length == 1);
-				await session.click(proofs, "#checkButton");
+				await pressCheckButton(proofs);
 				const errorText = await waitFor(() => errorLabelText(proofs), Boolean);
 				const rows = await readRows(proofs);
 				const problems = [];
@@ -331,7 +330,7 @@ export async function run({ session, fixtures, test }) {
 			const proofs = await openProofsPage();
 			try {
 				await waitForRows(proofs, rows => rows.length == 1);
-				await session.click(proofs, "#checkButton");
+				await pressCheckButton(proofs);
 				const errorText = await waitFor(() => errorLabelText(proofs), Boolean, UNANSWERED_TIMEOUT);
 				const rows = await readRows(proofs);
 				const disabled = await session.evaluate(proofs, "document.getElementById(\"checkButton\").disabled");
@@ -401,7 +400,7 @@ export async function run({ session, fixtures, test }) {
 			try {
 				await waitForRows(proofs, rows => rows.length == COPIES);
 				calendar.upgradeRequests.length = 0;
-				await session.click(proofs, "#checkButton");
+				await pressCheckButton(proofs);
 				const errorText = await waitFor(() => errorLabelText(proofs), Boolean);
 				await waitFor(() => session.evaluate(proofs, "document.getElementById(\"checkButton\").disabled"), disabled => !disabled);
 				const problems = [];
@@ -412,7 +411,7 @@ export async function run({ session, fixtures, test }) {
 					problems.push("the message is " + JSON.stringify(errorText));
 				}
 				upgradeResponse = undefined;
-				await session.click(proofs, "#checkButton");
+				await pressCheckButton(proofs);
 				const rows = await waitForRows(proofs, rows => rows.length == COPIES && rows.every(row => row.state == COMPLETE_STATE));
 				if (!rows.every(row => row.state == COMPLETE_STATE)) {
 					problems.push("once the server is back the states are " + JSON.stringify(rows.map(row => row.state)));
@@ -436,7 +435,7 @@ export async function run({ session, fixtures, test }) {
 				const proofs = await openProofsPage();
 				try {
 					await waitForRows(proofs, rows => rows.length == 1);
-					await session.click(proofs, "#checkButton");
+					await pressCheckButton(proofs);
 					const rows = await waitForRows(proofs, rows => rows.length == 1 && rows[0].state == COMPLETE_STATE);
 					const errorText = await errorLabelText(proofs);
 					return rows.length == 1 && rows[0].state == COMPLETE_STATE ? undefined : "the state is " + JSON.stringify(rows.map(row => row.state)) + ", the message is " + JSON.stringify(errorText);
@@ -529,7 +528,7 @@ export async function run({ session, fixtures, test }) {
 			await sleep(QUIET_PERIOD * 2);
 			if (click) {
 				calendar.upgradeRequests.length = 0;
-				await session.click(proofs, "#checkButton");
+				await pressCheckButton(proofs);
 				await sleep(QUIET_PERIOD * 2);
 			}
 			return calendar.upgradeRequests.length;
@@ -544,6 +543,15 @@ export async function run({ session, fixtures, test }) {
 
 	function waitForRows(context, accept) {
 		return waitFor(() => readRows(context), accept);
+	}
+
+	// Presses "Check now" once the button can be pressed. The page checks by itself when it
+	// opens, and the button is disabled for that time, even when there is nothing to ask for: a
+	// press sent then does nothing (seen on a CI runner, where the test went on with no check
+	// made). A press is also ignored while another check runs.
+	async function pressCheckButton(context) {
+		await waitFor(() => session.evaluate(context, "document.getElementById(\"checkButton\").disabled"), disabled => !disabled);
+		await session.click(context, "#checkButton");
 	}
 
 	function errorLabelText(context) {
