@@ -5,7 +5,7 @@
 // in a Bitcoin block. The rest of the path exists a few hours later, and an extension cannot write
 // it into a file already on disk. So the extension keeps a copy of each proof, and this page asks
 // the servers for the rest when it opens (there is no timer: the extension has no "alarms"
-// permission) and on "Check now". For a page saved in the foreground or to another destination,
+// permission), for the proofs made more than one hour earlier, and for all of them on "Check now". For a page saved in the foreground or to another destination,
 // the copy is the only proof there is, which makes giving it back the point of the page.
 //
 // The calendar is a local server (expect/ots.mjs) that has nothing more until confirm() is called,
@@ -40,6 +40,9 @@ const MATCH_TEXT = "The file is the one of the proof made on";
 const NO_MATCH_TEXT = "No proof matches this file";
 const NO_PROOFS_TEXT = "No proofs";
 const ZIP_SIGNATURE = "PK";
+const DATABASE_NAME = "single-file-proofs";
+const STORE_NAME = "proofs";
+const AGE_SHIFT = 2 * 60 * 60 * 1000;
 
 export const name = "proofs-page";
 export const level = 2;
@@ -77,26 +80,23 @@ export async function run({ session, fixtures, test }) {
 			}
 		});
 
-		await test("the page asks the calendar for the rest of the proof when it opens", async () => {
+		// A proof cannot be complete right after it is made, and each pending proof costs a request
+		// per calendar: opening the page leaves the proofs of the last hour alone. A user who made
+		// hundreds of them would otherwise send over a thousand requests for nothing.
+		await test("opening the page asks nothing for a proof made a moment ago", async () => {
 			calendar.upgradeRequests.length = 0;
 			const proofs = await openProofsPage();
 			try {
-				await waitFor(() => calendar.upgradeRequests.length, Boolean);
-				const expectedPath = "/timestamp/" + calendar.requests[calendar.requests.length - 1].message.toString("hex");
-				if (!calendar.upgradeRequests.some(({ path }) => path == expectedPath)) {
-					return "the calendar was asked " + JSON.stringify(calendar.upgradeRequests.map(({ path }) => path)) + ", expected " + expectedPath;
-				}
-				// the calendar has nothing yet: the proof stays pending and nothing is reported
-				await sleep(QUIET_PERIOD);
-				const [row] = await readRows(proofs);
-				const errorText = await session.evaluate(proofs, "document.getElementById(\"errorLabel\").hidden ? \"\" : document.getElementById(\"errorLabel\").textContent");
-				return row.state == PENDING_STATE && !errorText ? undefined : "the state is " + JSON.stringify(row.state) + ", the error is " + JSON.stringify(errorText);
+				await waitForRows(proofs, rows => rows.length == 1);
+				await sleep(QUIET_PERIOD * 2);
+				return calendar.upgradeRequests.length ? "the calendar was asked " + JSON.stringify(calendar.upgradeRequests.map(({ path }) => path)) : undefined;
 			} finally {
 				await session.closeTab(proofs);
 			}
 		});
 
-		await test("the proof is complete once the calendar has the block, and \"Check now\" asks for it", async () => {
+		// the button is the way to ask for a proof of the last hour
+		await test("\"Check now\" completes a proof made a moment ago once the calendar has the block", async () => {
 			const proofs = await openProofsPage();
 			try {
 				await waitForRows(proofs, rows => rows.length == 1);
@@ -114,12 +114,30 @@ export async function run({ session, fixtures, test }) {
 			}
 		});
 
+		await test("opening the page completes an older proof without a click", async () => {
+			secondPage = await savePage();
+			await ageProofs();
+			calendar.upgradeRequests.length = 0;
+			const proofs = await openProofsPage();
+			try {
+				const rows = await waitForRows(proofs, rows => rows.length == 2 && rows.every(row => row.state == COMPLETE_STATE));
+				const expectedPath = "/timestamp/" + calendar.requests[calendar.requests.length - 1].message.toString("hex");
+				if (!calendar.upgradeRequests.some(({ path }) => path == expectedPath)) {
+					return "the calendar was asked " + JSON.stringify(calendar.upgradeRequests.map(({ path }) => path)) + ", expected " + expectedPath;
+				}
+				const errorText = await session.evaluate(proofs, "document.getElementById(\"errorLabel\").hidden ? \"\" : document.getElementById(\"errorLabel\").textContent");
+				return rows.length == 2 && rows.every(row => row.state == COMPLETE_STATE) && !errorText ? undefined : "the states are " + JSON.stringify(rows.map(row => row.state)) + ", the error is " + JSON.stringify(errorText);
+			} finally {
+				await session.closeTab(proofs);
+			}
+		});
+
 		await test("the proof downloaded from the page is the complete proof of the saved file", async () => {
 			const proofs = await openProofsPage();
 			try {
-				await waitForRows(proofs, rows => rows.length == 1);
+				await waitForRows(proofs, rows => rows.length == 2);
 				clearDownloads(session.downloadDir);
-				await session.click(proofs, "#proofsTable .proof-buttons button");
+				await session.click(proofs, "#proofsTable .proof-row[data-hash=\"" + firstPage.digest + "\"] .proof-buttons button");
 				const [fileName] = await waitForFiles(1);
 				if (fileName != firstPage.fileName + PROOF_SUFFIX) {
 					return "the downloaded file is " + JSON.stringify(fileName) + ", expected " + JSON.stringify(firstPage.fileName + PROOF_SUFFIX);
@@ -137,8 +155,6 @@ export async function run({ session, fixtures, test }) {
 		});
 
 		await test("\"Check a file...\" finds the proof of a saved page and tells when there is none", async () => {
-			calendar.confirm(false);
-			secondPage = await savePage();
 			const proofs = await openProofsPage();
 			try {
 				await waitForRows(proofs, rows => rows.length == 2);
@@ -250,6 +266,18 @@ export async function run({ session, fixtures, test }) {
 	async function clearProofs() {
 		const context = await openProofsPage();
 		await session.evaluate(context, "browser.runtime.sendMessage({ method: \"proofs.clear\" }).then(() => \"\")");
+		await session.closeTab(context);
+	}
+
+	// Makes the kept proofs two hours older. Nothing in the extension changes the date of a proof,
+	// so it is written in its database, which the pages of the extension share with the background.
+	async function ageProofs() {
+		const context = await openProofsPage();
+		await session.evaluate(context, "new Promise((resolve, reject) => { const request = indexedDB.open(" + JSON.stringify(DATABASE_NAME) + "); request.onerror = () => reject(request.error); " +
+			"request.onsuccess = () => { const transaction = request.result.transaction(" + JSON.stringify(STORE_NAME) + ", \"readwrite\"); " +
+			"transaction.objectStore(" + JSON.stringify(STORE_NAME) + ").openCursor().onsuccess = event => { const cursor = event.target.result; " +
+			"if (cursor) { cursor.update(Object.assign(cursor.value, { date: cursor.value.date - " + AGE_SHIFT + " })); cursor.continue(); } }; " +
+			"transaction.oncomplete = () => { request.result.close(); resolve(\"\"); }; transaction.onerror = () => reject(transaction.error); }; })");
 		await session.closeTab(context);
 	}
 
