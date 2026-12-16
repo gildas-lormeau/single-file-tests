@@ -5,19 +5,25 @@
 // in a Bitcoin block. The rest of the path exists a few hours later, and an extension cannot write
 // it into a file already on disk. So the extension keeps a copy of each proof, and this page asks
 // the servers for the rest when it opens (there is no timer: the extension has no "alarms"
-// permission), for the proofs made more than one hour earlier, and for all of them on "Check now". For a page saved in the foreground or to another destination,
-// the copy is the only proof there is, which makes giving it back the point of the page.
+// permission), for the proofs made more than one hour earlier, and for all of them on "Check
+// now". For a page saved in the foreground or to another destination, the copy is the only proof
+// there is, which makes giving it back the point of the page.
 //
 // The calendar is a local server (expect/ots.mjs) that has nothing more until confirm() is called,
 // like a public one before the block. Each proof read here is executed by a reader that shares no
 // code with the extension: the checks are on where it leads, not on what the page displays alone.
 //
+// A server that fails, is gone or does not answer must not cost the proof: it stays pending, the
+// page names the server, and a later check completes it. Nothing else tells the user why a proof
+// is still pending after a day.
+//
 // What the rig cannot do:
 // - open the file dialog of "Check a file...". The file is given to the hidden file input of the
 //   page, which is what the dialog fills, and the "change" event it fires is dispatched;
 // - answer the confirmation of "Remove all", a dialog of the browser. window.confirm is replaced
-//   in the page for the test that accepts it and the one that refuses it;
-// - open a private window, so "the proofs of private pages are not kept" is not covered.
+//   in the page for the test that accepts it and the one that refuses it.
+//
+// The proofs of the pages of private windows are not kept: see proof-private.spec.mjs.
 
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
@@ -43,12 +49,17 @@ const ZIP_SIGNATURE = "PK";
 const DATABASE_NAME = "single-file-proofs";
 const STORE_NAME = "proofs";
 const AGE_SHIFT = 2 * 60 * 60 * 1000;
+const FAILURES_TEXT = "Some servers could not be asked";
+// single-file-core gives up on a request after 15 seconds
+const REQUEST_TIMEOUT = 15000;
+const UNANSWERED_TIMEOUT = REQUEST_TIMEOUT + 15000;
 
 export const name = "proofs-page";
 export const level = 2;
 
 export async function run({ session, fixtures, test }) {
-	const calendar = await startCalendar();
+	let upgradeResponse;
+	const calendar = await startCalendar({ getUpgradeResponse: () => upgradeResponse });
 	const proofOptions = { ...HTML_FORMAT, addProof: true, proofMethod: "opentimestamps", proofCalendarUrls: [calendar.url] };
 	let sequence = 0, firstPage, secondPage;
 	try {
@@ -227,6 +238,101 @@ export async function run({ session, fixtures, test }) {
 				await session.closeTab(proofs);
 			}
 		});
+
+		await test("a server that fails is named, the proof stays pending and a later check completes it", async () => {
+			await clearProofs();
+			calendar.confirm();
+			await savePage();
+			upgradeResponse = { status: 503 };
+			const proofs = await openProofsPage();
+			try {
+				await waitForRows(proofs, rows => rows.length == 1);
+				await session.click(proofs, "#checkButton");
+				const errorText = await waitFor(() => errorLabelText(proofs), Boolean);
+				let rows = await readRows(proofs);
+				const problems = [];
+				if (!errorText.includes(FAILURES_TEXT) || !errorText.includes(calendar.url)) {
+					problems.push("the message is " + JSON.stringify(errorText));
+				}
+				if (rows.length != 1 || rows[0].state != PENDING_STATE) {
+					problems.push("after the failure the page lists " + JSON.stringify(rows.map(row => row.state)));
+				}
+				upgradeResponse = undefined;
+				await waitFor(() => session.evaluate(proofs, "document.getElementById(\"checkButton\").disabled"), disabled => !disabled);
+				await session.click(proofs, "#checkButton");
+				rows = await waitForRows(proofs, rows => rows.length == 1 && rows[0].state == COMPLETE_STATE);
+				if (rows.length != 1 || rows[0].state != COMPLETE_STATE) {
+					problems.push("once the server is back the state is " + JSON.stringify(rows.map(row => row.state)));
+				}
+				const lastErrorText = await errorLabelText(proofs);
+				if (lastErrorText) {
+					problems.push("the message is still displayed: " + JSON.stringify(lastErrorText));
+				}
+				return problems.join("; ") || undefined;
+			} finally {
+				upgradeResponse = undefined;
+				await session.closeTab(proofs);
+			}
+		});
+
+		await test("a server that is gone is named and the proof stays pending", async () => {
+			await clearProofs();
+			const goneCalendar = await startCalendar();
+			await session.closeTab(await session.importSettings({ ...proofOptions, proofCalendarUrls: [goneCalendar.url] }));
+			try {
+				await savePage();
+			} finally {
+				await goneCalendar.close();
+				await session.closeTab(await session.importSettings(proofOptions));
+			}
+			const proofs = await openProofsPage();
+			try {
+				await waitForRows(proofs, rows => rows.length == 1);
+				await session.click(proofs, "#checkButton");
+				const errorText = await waitFor(() => errorLabelText(proofs), Boolean);
+				const rows = await readRows(proofs);
+				const problems = [];
+				if (!errorText.includes(FAILURES_TEXT) || !errorText.includes(goneCalendar.url)) {
+					problems.push("the message is " + JSON.stringify(errorText));
+				}
+				if (rows.length != 1 || rows[0].state != PENDING_STATE) {
+					problems.push("the page lists " + JSON.stringify(rows.map(row => row.state)));
+				}
+				return problems.join("; ") || undefined;
+			} finally {
+				await session.closeTab(proofs);
+			}
+		});
+
+		// the check must end: the button stays disabled while it runs, and a server holding the
+		// request for ever would leave the page waiting with it
+		await test("a server that does not answer is given up on, named, and the page can check again", async () => {
+			await clearProofs();
+			await savePage();
+			upgradeResponse = { hang: true };
+			const proofs = await openProofsPage();
+			try {
+				await waitForRows(proofs, rows => rows.length == 1);
+				await session.click(proofs, "#checkButton");
+				const errorText = await waitFor(() => errorLabelText(proofs), Boolean, UNANSWERED_TIMEOUT);
+				const rows = await readRows(proofs);
+				const disabled = await session.evaluate(proofs, "document.getElementById(\"checkButton\").disabled");
+				const problems = [];
+				if (!errorText.includes(FAILURES_TEXT) || !errorText.includes(calendar.url)) {
+					problems.push("the message is " + JSON.stringify(errorText));
+				}
+				if (rows.length != 1 || rows[0].state != PENDING_STATE) {
+					problems.push("the page lists " + JSON.stringify(rows.map(row => row.state)));
+				}
+				if (disabled) {
+					problems.push("\"Check now\" is still disabled");
+				}
+				return problems.join("; ") || undefined;
+			} finally {
+				upgradeResponse = undefined;
+				await session.closeTab(proofs);
+			}
+		});
 	} finally {
 		await clearProofs();
 		await session.closeTab(await session.importSettings({}));
@@ -289,6 +395,10 @@ export async function run({ session, fixtures, test }) {
 		return waitFor(() => readRows(context), accept);
 	}
 
+	function errorLabelText(context) {
+		return session.evaluate(context, "document.getElementById(\"errorLabel\").hidden ? \"\" : document.getElementById(\"errorLabel\").textContent");
+	}
+
 	function messageText(context) {
 		return session.evaluate(context, "document.getElementById(\"messageLabel\").hidden ? \"\" : document.getElementById(\"messageLabel\").textContent");
 	}
@@ -300,8 +410,8 @@ export async function run({ session, fixtures, test }) {
 	}
 }
 
-async function waitFor(read, accept) {
-	const deadline = Date.now() + TIMEOUT;
+async function waitFor(read, accept, timeout = TIMEOUT) {
+	const deadline = Date.now() + timeout;
 	let value = await read();
 	while (!accept(value) && Date.now() < deadline) {
 		await sleep(POLL_DELAY);

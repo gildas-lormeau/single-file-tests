@@ -19,6 +19,12 @@
 // see proofs-page.spec.mjs), and this copy is then the only one: the tests read it through the
 // messages that page sends, and check it like a proof file.
 //
+// A server that fails or never answers costs the proof, not the page: the page is written first,
+// and the failure is reported in its tab.
+//
+// A page opened in the annotation editor is not a saved file yet: the proof is asked when the page
+// is saved from the editor, for the bytes written then, which hold the annotations.
+//
 // What the rig cannot do: answer the "Save as" dialog, so the second dialog that opens for the
 // proof file when the file name is confirmed is not covered.
 
@@ -44,14 +50,21 @@ const SAVED_PAGE_SCHEMES = ["http:", "https:", "file:"];
 const ERROR_BAR_TEXT = "(() => { const bar = document.querySelector(\"singlefile-error-bar\"); return bar && bar.shadowRoot ? bar.shadowRoot.textContent : \"\"; })()";
 const OPTIONS_PAGE = "src/ui/pages/options.html";
 const NO_TIMESTAMP_MESSAGE = "no OpenTimestamps server gave a timestamp";
+const EDITOR_PAGE = "editor.html";
+// see editor-archive.spec.mjs for the title prefix and the save button
+const EDITOR_TITLE_PREFIX = "[SingleFile] ";
+const PRESS_SAVE_BUTTON = "document.querySelector(\".save-page-button\").dispatchEvent(new MouseEvent(\"mouseup\", { bubbles: true }))";
+const EDITOR_TIMEOUT = 20000;
+// single-file-core gives up on a request after 15 seconds
+const UNANSWERED_TIMEOUT = 15000 + 15000;
 
 export const name = "proof";
 export const level = 2;
 
 export async function run({ session, fixtures, test }) {
 	const { configure, title, openAutoSavedPage, savedFiles } = autoSaveHelpers({ session, fixtures });
-	let failing = false;
-	const calendar = await startCalendar({ getResponse: () => failing ? { status: 503, body: "unavailable" } : {} });
+	let failing = false, silent = false;
+	const calendar = await startCalendar({ getResponse: () => silent ? { hang: true } : failing ? { status: 503, body: "unavailable" } : {} });
 	const proofOptions = { addProof: true, proofMethod: "opentimestamps", proofCalendarUrls: [calendar.url] };
 	try {
 		await test("a page saved as HTML gets a proof of the saved file", async () => {
@@ -160,6 +173,26 @@ export async function run({ session, fixtures, test }) {
 			}
 		});
 
+		// The page is written before the proof is asked, so a server holding the request cannot
+		// cost the page. The save must still end, with the failure reported: in Chromium the
+		// service worker waits for the proof all that time.
+		await test("a server that does not answer is given up on: the page is saved and the failure reported", async () => {
+			await setOptions({ ...HTML_FORMAT, ...proofOptions });
+			silent = true;
+			try {
+				const saved = await savePage("proof-silent", { expectedCount: 1, keepTab: true });
+				const errorText = await waitForError(saved.context, UNANSWERED_TIMEOUT);
+				await session.closeTab(saved.context);
+				const names = listDownloads(session.downloadDir);
+				if (names.length != 1 || names[0].endsWith(PROOF_SUFFIX)) {
+					return "expected the page alone, found " + JSON.stringify(names);
+				}
+				return errorText.includes(NO_TIMESTAMP_MESSAGE) ? undefined : "the failure is not reported, the message is " + JSON.stringify(errorText.replace(/\s+/g, " ").slice(-160));
+			} finally {
+				silent = false;
+			}
+		});
+
 		// Safari and Firefox for Android always save this way: the page is downloaded by a link
 		// in the tab, and the background cannot place a second file next to it. The proof is then
 		// kept by the extension only, where the page "Proofs of existence" gives it back.
@@ -208,6 +241,36 @@ export async function run({ session, fixtures, test }) {
 			}
 		});
 
+		for (const [label, format] of [["HTML", HTML_FORMAT], ["a self-extracting ZIP file", SELF_EXTRACTING_FORMAT]]) {
+			await test("a page saved as " + label + " from the annotation editor gets a proof of the saved file", async () => {
+				await setOptions({ ...format, ...proofOptions });
+				const pageTitle = title("proof-editor");
+				clearDownloads(session.downloadDir);
+				calendar.requests.length = 0;
+				await session.openTab(fixtures.titledURL(pageTitle));
+				await session.dispatch("edit-and-save-page");
+				const editor = await waitForEditor(pageTitle);
+				try {
+					if (!editor) {
+						return "the editor did not display the page";
+					}
+					// opening the editor writes no file, so there is nothing to prove yet
+					if (calendar.requests.length || listDownloads(session.downloadDir).length) {
+						return "before the save from the editor, the calendar was asked " + calendar.requests.length + " time(s) and the files are " + JSON.stringify(listDownloads(session.downloadDir));
+					}
+					await session.evaluate(editor, PRESS_SAVE_BUTTON);
+					const saved = await waitForFiles(2);
+					const page = saved.names.find(fileName => !fileName.endsWith(PROOF_SUFFIX));
+					return proofProblem(saved) || await keptProofProblem(readFileSync(join(session.downloadDir, page)));
+				} finally {
+					if (editor) {
+						await session.closeTab(editor);
+					}
+					await closeOtherPages([]);
+				}
+			});
+		}
+
 		await test("the extension also keeps the proof of a page saved with its proof file", async () => {
 			await setOptions({ ...HTML_FORMAT, ...proofOptions });
 			const saved = await savePage("proof-kept");
@@ -251,8 +314,27 @@ export async function run({ session, fixtures, test }) {
 		return { names: listDownloads(session.downloadDir) };
 	}
 
-	async function waitForError(context) {
-		const deadline = Date.now() + ERROR_TIMEOUT;
+	// the tab of the editor once it displays the page; the editor replaces the tab of the page or
+	// opens next to it, depending on the browser
+	async function waitForEditor(pageTitle) {
+		const deadline = Date.now() + EDITOR_TIMEOUT;
+		while (Date.now() < deadline) {
+			const { contexts } = await session.session.send("browsingContext.getTree", { maxDepth: 0 });
+			const found = contexts.find(({ url }) => url.includes(EDITOR_PAGE));
+			try {
+				if (found && await session.evaluate(found.context, "document.title") == EDITOR_TITLE_PREFIX + pageTitle) {
+					return found.context;
+				}
+				// eslint-disable-next-line no-unused-vars
+			} catch (error) {
+				// the editor is loading
+			}
+			await sleep(POLL_DELAY);
+		}
+	}
+
+	async function waitForError(context, timeout = ERROR_TIMEOUT) {
+		const deadline = Date.now() + timeout;
 		let errorText = "";
 		while (Date.now() < deadline && !errorText) {
 			errorText = await session.evaluate(context, ERROR_BAR_TEXT) || "";

@@ -63,7 +63,11 @@ const PRIVILEGED_SCOPE_REFUSAL = /privileged scope/;
 // (see PRIVILEGED_SCOPE_REFUSAL). So the extension is installed from a copy whose manifest
 // requires these permissions. Everything behind the permission is then tested for real; the
 // request itself is not, and a spec that relies on this should say so.
-async function openSession(browserName, { headless = true, release = false, grantedPermissions = [] } = {}) {
+//
+// `privateBrowsing` lets the extension run in the private windows, in Firefox only: the session
+// starts as for a user who allowed it in about:addons. In Chromium the same setting reloads the
+// extension and the session loses it, so a spec that needs a private window runs in Firefox.
+async function openSession(browserName, { headless = true, release = false, grantedPermissions = [], privateBrowsing = false } = {}) {
 	const releaseBuild = release ? unpackRelease(browserName, REPO_ROOT) : undefined;
 	const sourcePath = releaseBuild ? releaseBuild.path : EXTENSION_PATHS[browserName];
 	let extensionPath = sourcePath;
@@ -79,7 +83,7 @@ async function openSession(browserName, { headless = true, release = false, gran
 		relayPath = buildRelay(browserName, bridge.url);
 		guardDirectory(relayPath);
 		browser = browserName == "firefox"
-			? await launchFirefox({ singlefileId, downloadDir, headless })
+			? await launchFirefox({ singlefileId, downloadDir, headless, privateBrowsing })
 			: await launchChromium({ downloadDir, headless });
 	} catch (error) {
 		// nothing below is reachable yet, so unwind by hand rather than through close()

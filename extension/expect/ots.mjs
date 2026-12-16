@@ -94,14 +94,18 @@ function readProof(proof) {
 	return { version, hashTag, digest, attestations };
 }
 
-// getResponse replaces the answer of the server for the cases where it misbehaves.
+// getResponse replaces the answer of the server for the cases where it misbehaves: `{ status, body }`,
+// or `{ hang: true }` for a server that takes the request and never answers.
 //
 // A proof is pending until its commitment is in a Bitcoin block. The server is asked for the rest
 // of the path with a GET of the commitment: it answers 404, as a public calendar does while the
 // block is not there, until confirm() is called. It then answers with a path like the one to a
 // block (two levels of a tree of SHA-256 and the attestation of a block) and keeps in `roots`
 // where each path leads.
-async function startCalendar({ getResponse } = {}) {
+//
+// getUpgradeResponse replaces the answer to that GET: `{ status }` for a server that fails, and
+// `{ hang: true }` for one that takes the request and never answers.
+async function startCalendar({ getResponse, getUpgradeResponse } = {}) {
 	const requests = [], upgradeRequests = [], roots = [];
 	let confirmed = false;
 	const server = createServer((request, response) => {
@@ -110,6 +114,14 @@ async function startCalendar({ getResponse } = {}) {
 		request.on("end", () => {
 			if (request.method == "GET") {
 				upgradeRequests.push({ path: request.url, headers: request.headers });
+				const upgradeResponse = getUpgradeResponse && getUpgradeResponse();
+				if (upgradeResponse && upgradeResponse.hang) {
+					return;
+				}
+				if (upgradeResponse) {
+					response.writeHead(upgradeResponse.status).end("unavailable");
+					return;
+				}
 				if (confirmed && request.url.startsWith(TIMESTAMP_PATH_PREFIX)) {
 					const message = Buffer.from(request.url.slice(TIMESTAMP_PATH_PREFIX.length), "hex");
 					const left = randomBytes(NODE_LENGTH), right = randomBytes(NODE_LENGTH);
@@ -132,7 +144,10 @@ async function startCalendar({ getResponse } = {}) {
 				Buffer.from([0x00]), PENDING_ATTESTATION_TAG, Buffer.from([payload.length]), payload
 			]);
 			requests.push({ method: request.method, path: request.url, headers: request.headers, commitment, message: sha256(Buffer.concat([commitment, suffix])) });
-			const { status = 200, body = timestamp } = getResponse ? getResponse(timestamp) : {};
+			const { status = 200, body = timestamp, hang } = getResponse ? getResponse(timestamp) : {};
+			if (hang) {
+				return;
+			}
 			response.writeHead(status, { "content-type": "application/vnd.opentimestamps.v1" }).end(body);
 		});
 	});
@@ -143,6 +158,10 @@ async function startCalendar({ getResponse } = {}) {
 		upgradeRequests,
 		roots,
 		confirm: (value = true) => confirmed = value,
-		close: () => new Promise(resolve => server.close(resolve))
+		// a request left without an answer would keep the server open
+		close: () => new Promise(resolve => {
+			server.close(resolve);
+			server.closeAllConnections();
+		})
 	};
 }

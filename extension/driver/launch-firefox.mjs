@@ -22,10 +22,11 @@ const FIREFOX_CANDIDATES = [
 ];
 // any fixed value works; pinning it makes moz-extension: URLs predictable
 const SINGLEFILE_UUID = "5e1f7f8a-3d5b-4c2e-9a41-0b6d2f8c1a37";
+const PRIVATE_BROWSING_PERMISSION = "internal:privateBrowsingAllowed";
 
 export { launchFirefox, SINGLEFILE_UUID };
 
-async function launchFirefox({ singlefileId, downloadDir, headless = true }) {
+async function launchFirefox({ singlefileId, downloadDir, headless = true, privateBrowsing = false }) {
 	const binary = process.env.SF_FIREFOX_PATH || FIREFOX_CANDIDATES.find(exists);
 	if (!binary) {
 		throw new Error("Firefox not found, set SF_FIREFOX_PATH");
@@ -49,6 +50,12 @@ async function launchFirefox({ singlefileId, downloadDir, headless = true }) {
 		prefLine("extensions.webextensions.fileSchemeAccess.requireOptIn", false),
 		""
 	].join("\n"));
+
+	if (privateBrowsing) {
+		// what the checkbox "Run in Private Windows" of about:addons stores, a page nothing here
+		// can reach; without it the extension does not see the private windows at all
+		writeFileSync(join(profileDir, "extension-preferences.json"), JSON.stringify({ [singlefileId]: { permissions: [PRIVATE_BROWSING_PERMISSION], origins: [] } }));
+	}
 
 	const port = await freePort();
 	const args = [
