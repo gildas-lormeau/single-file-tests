@@ -54,7 +54,7 @@ const ROWS = "JSON.stringify(Array.from(document.querySelectorAll(\"#proofsTable
 	"url: row.querySelector(\".proof-url\").textContent, state: row.querySelector(\".proof-state span\").textContent, matched: row.classList.contains(\"proof-match\") })))";
 const PENDING_STATE = "pending";
 const COMPLETE_STATE = "complete (Bitcoin block " + BLOCK_HEIGHT + ")";
-const MATCH_TEXT = "The file is the one of the proof made on";
+const MATCH_TEXT = "This file matches the proof made on";
 const NO_MATCH_TEXT = "No proof matches this file";
 const NO_PROOFS_TEXT = "No proofs";
 const ZIP_SIGNATURE = "PK";
