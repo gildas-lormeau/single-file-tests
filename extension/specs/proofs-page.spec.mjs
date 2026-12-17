@@ -333,7 +333,10 @@ export async function run({ session, fixtures, test }) {
 				await pressCheckButton(proofs);
 				const errorText = await waitFor(() => errorLabelText(proofs), Boolean, UNANSWERED_TIMEOUT);
 				const rows = await readRows(proofs);
-				const disabled = await session.evaluate(proofs, "document.getElementById(\"checkButton\").disabled");
+				// the page shows the message, then reads the proofs again from the background before it
+				// enables the button: a single read just after the message found it still disabled
+				// (Firefox 162 on the CI, 2026-12-17), so the button is waited for
+				const disabled = await waitFor(() => session.evaluate(proofs, "document.getElementById(\"checkButton\").disabled"), value => !value);
 				const problems = [];
 				if (!errorText.includes(FAILURES_TEXT) || !errorText.includes(calendar.url)) {
 					problems.push("the message is " + JSON.stringify(errorText));
