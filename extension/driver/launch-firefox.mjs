@@ -72,7 +72,11 @@ async function launchFirefox({ singlefileId, downloadDir, headless = true, priva
 	}
 	const browserProcess = spawn(binary, args, {
 		stdio: ["ignore", "ignore", "pipe"],
-		env: { ...process.env, MOZ_NO_REMOTE: "1", MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" }
+		// Firefox starts in Troubleshoot Mode, with the extensions disabled, when the Option key
+		// (macOS) or the Shift key (Windows) is down at the instant it starts: a headless start
+		// then never ends (measured with the CLI, Firefox 162, 2026-12-17). The last variable
+		// makes it ignore the key
+		env: { ...process.env, MOZ_NO_REMOTE: "1", MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1", MOZ_DISABLE_SAFE_MODE_KEY: "1" }
 	});
 	// only ever this pid: the machine running the suite is also someone's desktop, and
 	// their own Firefox is not the harness's to kill
