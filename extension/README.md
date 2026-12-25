@@ -88,7 +88,8 @@ handles in `src/core/bg/external-messages.js`. Nothing is injected into SingleFi
 the harness exercises the same action strings the menu items use: `save-page`,
 `edit-and-save-page`, `save-selected-links`, `save-selected-content`,
 `save-selected-tabs`, `save-unpinned-tabs`, `save-all-tabs`, the three `save-*-tabs-in-archive`
-actions, plus `capture-page`.
+actions, `save-tab-group`, `save-tab-group-in-archive`, `add-tab-to-archive`,
+`add-selected-tabs-to-archive`, `add-tab-group-to-archive`, plus `capture-page`.
 
 `capture-page` is the only one that returns a value, so it is the only caller that needs
 `dispatch(message, { expectResponse: true })`. It is also gated by a permission prompt:
