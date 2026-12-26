@@ -58,6 +58,16 @@ async function buildArchiveFixtures() {
 	const corruptedOffset = zipStart + 30 + nameLength + extraLength + 10;
 	base[corruptedOffset] = base[corruptedOffset] === 0x41 ? 0x42 : 0x41;
 	writeFileSync(join(FIXTURES_DIR, "archive-corrupted.html"), base);
+	// the resource only: the page is intact and has to open. The bytes replaced are not newlines, so
+	// that the archive keeps its length once it is read back from the text of the page
+	const damaged = readFileSync(join(FIXTURES_DIR, "archive-base.html"));
+	const resourceOffset = damaged.indexOf(Buffer.from("images/blob.bin"), zipStart) + "images/blob.bin".length;
+	let damagedOffset = resourceOffset + Math.floor(binaryResource.content.length / 2);
+	while ([10, 13].includes(damaged[damagedOffset])) {
+		damagedOffset++;
+	}
+	damaged[damagedOffset] = damaged[damagedOffset] === 0x41 ? 0x42 : 0x41;
+	writeFileSync(join(FIXTURES_DIR, "archive-damaged-resource.html"), damaged);
 
 	function pageAround(payload, title) {
 		return "<!DOCTYPE html><html><head><meta charset=utf-8><title>" + title + "</title></head>" +
