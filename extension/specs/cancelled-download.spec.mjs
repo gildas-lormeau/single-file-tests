@@ -23,6 +23,7 @@ import { sleep } from "../expect/autosave.mjs";
 
 const FIXTURE = "simple.html";
 const VIEWER_PAGE = "src/ui/pages/viewer.html";
+const PAGE_MARKER = "FUNCTIONAL_FIXTURE_MARKER";
 const CANCEL_PROFILE = { compressContent: true, confirmFilename: true, openSavedPage: true };
 const CONTROL_PROFILE = { compressContent: true, confirmFilename: false, openSavedPage: true };
 const CLOSE_PROFILE = { compressContent: false, confirmFilename: false, openSavedPage: false, autoClose: true };
@@ -42,16 +43,22 @@ export async function run({ session, fixtures, test }) {
 	try {
 		// The control: without the dialog the same profile does open the viewer, so its absence
 		// below is the effect of the cancellation.
+		// What the tab shows is checked too: from 1.23.3 to 1.49.0 the Chrome extension opened a
+		// blank viewer in the versions of Chromium that do not define `browser` themselves.
 		await test("control: a saved page opens in the viewer", async () => {
 			await session.closeTab(await session.importSettings(CONTROL_PROFILE));
 			clearDownloads(session.downloadDir);
 			const context = await session.openTab(fixtures.url(FIXTURE));
 			await session.dispatch("save-page");
 			await waitForDownload(session.downloadDir);
-			const viewerFound = await waitForViewer(VIEWER_TIMEOUT);
+			const viewer = await waitForViewer(VIEWER_TIMEOUT);
+			const displayed = viewer && await isPageDisplayed(viewer);
 			await session.closeTabsShowing(VIEWER_PAGE);
 			await session.closeTab(context);
-			return viewerFound ? undefined : "no viewer tab opened after the save";
+			if (!viewer) {
+				return "no viewer tab opened after the save";
+			}
+			return displayed ? undefined : "the viewer does not display the saved page";
 		});
 
 		await test("a download cancelled in the dialog opens no viewer", async () => {
@@ -61,7 +68,7 @@ export async function run({ session, fixtures, test }) {
 			await session.dispatch("save-page");
 			await sleep(SETTLE_DELAY);
 			const downloads = listDownloads(session.downloadDir);
-			const viewerFound = await waitForViewer(0);
+			const viewerFound = Boolean(await waitForViewer(0));
 			await session.closeTabsShowing(VIEWER_PAGE);
 			await session.closeTab(context);
 			if (downloads.length) {
@@ -111,12 +118,22 @@ export async function run({ session, fixtures, test }) {
 	async function waitForViewer(timeout) {
 		for (let elapsed = 0; elapsed <= timeout; elapsed += POLL_DELAY) {
 			const { contexts } = await session.session.send("browsingContext.getTree", { maxDepth: 0 });
-			if (contexts.some(({ url }) => url.includes(VIEWER_PAGE))) {
-				return true;
+			const viewer = contexts.find(({ url }) => url.includes(VIEWER_PAGE));
+			if (viewer) {
+				return viewer.context;
 			}
 			if (timeout) {
 				await sleep(POLL_DELAY);
 			}
+		}
+	}
+
+	async function isPageDisplayed(context) {
+		for (let elapsed = 0; elapsed <= VIEWER_TIMEOUT; elapsed += POLL_DELAY) {
+			if (await session.evaluate(context, "Boolean(document.body && document.body.innerText.includes(" + JSON.stringify(PAGE_MARKER) + "))")) {
+				return true;
+			}
+			await sleep(POLL_DELAY);
 		}
 		return false;
 	}
