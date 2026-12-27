@@ -3,9 +3,10 @@
 // of the captured archive back and sorts them into images, fonts, scripts and stylesheets
 // before the file is built again.
 //
-// The fixture uses a stylesheet as an image, which real pages do by mistake. The archive then
-// holds an image entry named "images/<n>.css": sorted by its extension as well as by its folder,
-// it was added twice and nothing was saved ("File already exists", SingleFile issue 1915).
+// The fixture uses an image named and sent like a stylesheet. The archive then holds an image entry
+// named "images/<n>.css": sorted by its extension as well as by its folder, it was added twice and
+// nothing was saved ("File already exists", SingleFile issue 1915). The page of the issue used a real
+// stylesheet as an image, which is no longer saved.
 //
 // Level 2 because the format follows the profile, set through the Import feature of the
 // options page (see archive.spec.mjs).
