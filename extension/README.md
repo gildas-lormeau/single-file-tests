@@ -294,6 +294,10 @@ save waited until it was cancelled.
 It also saves this page and one that never answers in a batch, and clicks on the buttons of the
 page of the pending saves.
 
+The `invalid-rules` spec types an auto-settings rule with an invalid regular expression in the options
+page, which has to refuse it with an error, then imports the same rule, which has to be marked in the
+list and must not prevent a page from being saved. It fails on the extensions up to 1.51.1.
+
 The `failed-save` spec has no page of its own. It saves the selection of `simple.html` with
 nothing selected, presses Escape in the selection of an area that SingleFile then opens, and reads
 the page of the pending saves. It fails on the extensions up to 1.40.0, where a save that ended
