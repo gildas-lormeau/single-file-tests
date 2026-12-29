@@ -286,6 +286,12 @@ link is alone in its item, as on a DokuWiki index (SingleFile#2068). The spec ru
 links" on four selections and reads the URLs in the page that lists them. It fails on the
 extensions up to 1.39.0, where the link a selection started in was missing from the list.
 
+`fixtures/pages/pending-image.html` is the page of the `pending-resources` spec: an image the server
+sends and `/pending.png`, which it never sends. The spec opens the page without waiting for the end
+of its loading, saves it, waits for the bar SingleFile displays after 10 seconds without progress,
+and clicks on its button, then on its cross. It fails on the extensions up to 1.51.1, where such a
+save waited until it was cancelled.
+
 The `failed-save` spec has no page of its own. It saves the selection of `simple.html` with
 nothing selected, presses Escape in the selection of an area that SingleFile then opens, and reads
 the page of the pending saves. It fails on the extensions up to 1.40.0, where a save that ended

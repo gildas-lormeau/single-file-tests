@@ -26,6 +26,8 @@ const NO_CONTENT_PATH = "/no-content";
 // script and not an image because a save drops the scripts and fetches the images: with an image,
 // the save itself would wait for an answer that never comes.
 const PENDING_PATH = "/pending.js";
+// the image for the case where that is the point: SingleFile waits for it as the page does
+const PENDING_IMAGE_PATH = "/pending.png";
 // a resource that has moved: the answer sends the browser to the path given in "to"
 const REDIRECT_PATH = "/redirect";
 
@@ -53,7 +55,7 @@ function startFixtureServer() {
 			response.writeHead(204).end();
 			return;
 		}
-		if (url.pathname == PENDING_PATH) {
+		if (url.pathname == PENDING_PATH || url.pathname == PENDING_IMAGE_PATH) {
 			pendingResponses.add(response);
 			response.on("close", () => pendingResponses.delete(response));
 			return;
