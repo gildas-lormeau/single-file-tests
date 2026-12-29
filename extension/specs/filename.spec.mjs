@@ -17,6 +17,11 @@ import { waitForDownload, clearDownloads, listDownloads } from "../expect/saved-
 
 const TITLE_TEMPLATE = { filenameTemplate: "{page-title}.{filename-extension}" };
 const DEFAULT_TEMPLATE = { filenameTemplate: "%if-empty<{page-title}|No title> ({date-locale} {time-locale}).{filename-extension}" };
+const SLASH_SETTINGS = {
+	filenameTemplate: "folder/{url-pathname}/{page-title}.{filename-extension}",
+	filenameReplacedCharacters: ["/", ":"],
+	filenameReplacementCharacters: ["-", "："]
+};
 // mirrors filenameMaxLength in the extension's DEFAULT_CONFIG, counted in bytes
 const MAX_FILENAME_BYTES = 192;
 const SAVE_TIMEOUT = 25000;
@@ -99,6 +104,16 @@ export async function run({ session, fixtures, test }) {
 			return "a path separator from the title survived into " + JSON.stringify(name);
 		}
 		return path.startsWith(session.downloadDir) ? undefined : "saved outside the download directory: " + path;
+	});
+
+	await session.closeTab(await session.importSettings(SLASH_SETTINGS));
+
+	await test("a slash added to the replaced characters leaves no folder in the name", async () => {
+		// lost in 1.51.0: the row only applied to the values such as the title, so the
+		// slashes of the template and of the address created folders again
+		const { name } = await saveTitled(session, fixtures, "AC/DC");
+		const expected = "folder-titled-AC-DC.html";
+		return name == expected ? undefined : "saved as " + JSON.stringify(name) + ", expected " + JSON.stringify(expected);
 	});
 
 	await session.closeTab(await session.importSettings(DEFAULT_TEMPLATE));
