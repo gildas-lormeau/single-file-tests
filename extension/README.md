@@ -291,6 +291,8 @@ sends and `/pending.png`, which it never sends. The spec opens the page without 
 of its loading, saves it, waits for the bar SingleFile displays after 10 seconds without progress,
 and clicks on its button, then on its cross. It fails on the extensions up to 1.51.1, where such a
 save waited until it was cancelled.
+It also saves this page and one that never answers in a batch, and clicks on the buttons of the
+page of the pending saves.
 
 The `failed-save` spec has no page of its own. It saves the selection of `simple.html` with
 nothing selected, presses Escape in the selection of an area that SingleFile then opens, and reads

@@ -9,12 +9,19 @@
 //
 // The bar is read in the page, where its shadow root is open, and the button is clicked with the
 // real pointer: what could go wrong is a mask of SingleFile or of the page lying over it.
+//
+// In a batch of URLs nobody looks at the tabs, and SingleFile waits for the end of the loading of a
+// page before it starts to save it. The page of the pending saves shows these saves as waiting,
+// with a button of its own. That test reads SingleFile's own page, which makes it level 3.
 
 import { waitForDownload, clearDownloads, listDownloads, readSavedPage, elementWithId } from "../expect/saved-page.mjs";
 import { sleep } from "../expect/autosave.mjs";
 
 const BAR_TAG_NAME = "singlefile-pending-resources-bar";
 const BAR_TIMEOUT = 25000;
+const PENDINGS_PAGE = "src/ui/pages/pendings.html";
+const CONTINUE_BUTTONS_SELECTOR = ".result-status button";
+const BATCH_TIMEOUT = 40000;
 const POLL_DELAY = 250;
 const QUIET_PERIOD = 3000;
 
@@ -65,6 +72,57 @@ export async function run({ session, fixtures, test }) {
 			await session.closeTab(context);
 		}
 	});
+
+	await test("the button of the pending saves ends the wait of the pages of a batch", async () => {
+		clearDownloads(session.downloadDir);
+		const initialContexts = await getContexts();
+		const urls = [fixtures.url("pending-image.html"), fixtures.url("pending.js")];
+		const context = await session.openTab(session.singlefileURL(PENDINGS_PAGE));
+		try {
+			await session.evaluate(context, "browser.runtime.sendMessage({ method: \"downloads.saveUrls\", urls: " + JSON.stringify(urls) + " }).then(() => true)");
+			if (!await waitForCount(context, CONTINUE_BUTTONS_SELECTOR, urls.length)) {
+				return "the button is not displayed for the " + urls.length + " pages";
+			}
+			if (listDownloads(session.downloadDir).length) {
+				return "a page was saved before the click: nothing blocked the batch";
+			}
+			await session.evaluate(context, "document.querySelectorAll(\"" + CONTINUE_BUTTONS_SELECTOR + "\").forEach(element => element.click())");
+			// the page that never answered has nothing to save, the other one is saved with one click
+			// even though SingleFile asks for the image again and has to give it up again
+			if (!await waitForCount(context, ".no-result", 1)) {
+				return "saves are still pending after the click";
+			}
+			const names = listDownloads(session.downloadDir);
+			if (names.length != 1) {
+				return "expected one file, got " + JSON.stringify(names);
+			}
+			const content = readSavedPage(await waitForDownload(session.downloadDir));
+			return (elementWithId(content, "photo") || "").includes("data:image/png") ? undefined : "the image that was received is not in the saved page";
+		} finally {
+			// the tab of the page that never answered stays open, and its URL is still blank in Firefox
+			for (const openedContext of await getContexts()) {
+				if (!initialContexts.includes(openedContext)) {
+					await session.closeTab(openedContext);
+				}
+			}
+		}
+	});
+
+	async function getContexts() {
+		const { contexts } = await session.session.send("browsingContext.getTree", { maxDepth: 0 });
+		return contexts.map(({ context }) => context);
+	}
+
+	async function waitForCount(context, selector, count) {
+		const deadline = Date.now() + BATCH_TIMEOUT;
+		while (Date.now() < deadline) {
+			if (await session.evaluate(context, "document.querySelectorAll(\"" + selector + "\").length") == count) {
+				return true;
+			}
+			await sleep(POLL_DELAY);
+		}
+		return false;
+	}
 
 	async function openBlockedSave() {
 		clearDownloads(session.downloadDir);
