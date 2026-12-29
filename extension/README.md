@@ -304,6 +304,8 @@ only with `SF_FAILED_SAVE_PROBE=1` and builds whose `processPage` throws on a UR
 It also saves a batch of two URLs, the first at an address where nothing answers, and reads the
 badge of the button in the tab left open. It fails on the extensions up to 1.51.1, where the
 button showed a save that was starting instead of a page that cannot be saved.
+The last cases reload a page during its save, which has to leave nothing pending, and leave a page
+during its upload to a slow WebDAV server, which has to go on to its end.
 
 The sandboxed frame grades the frame-tree protocol rather than the saver. Its origin is
 opaque, so `contentDocument` is null and the only source the parent has on its own is the

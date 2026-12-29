@@ -39,6 +39,7 @@ const SPEC_WEIGHTS = {
 	"cancelled-download": 29,
 	"bom": 26,
 	"pending-resources": 55,
+	"failed-save": 45,
 	"filename": 20,
 	"proof-private": 20,
 	"autosave-dates": 20,

@@ -10,6 +10,10 @@
 // be saved, as it does for a save started from the button. It used to show the save as starting
 // until the tab was closed (seen in 1.51.1, there since 2020).
 //
+// A page left or reloaded during its save takes the content script with it. The save is given up,
+// without an error: reloading the tab is also a way to stop SingleFile. When the page was already
+// handed over to the background script, which is uploading it, the save goes on to its end instead.
+//
 // Level 3 because the result is read in SingleFile's own page, the list of the pending saves, and
 // because the batch is started and the button is read from a page of the extension.
 //
@@ -17,6 +21,7 @@
 // throws on a URL holding `sf-probe-throw`, given with SF_EXTENSION_FIREFOX and
 // SF_EXTENSION_CHROMIUM, and run only when SF_FAILED_SAVE_PROBE is set.
 
+import { createServer } from "node:http";
 import { waitForDownload, clearDownloads, listDownloads } from "../expect/saved-page.mjs";
 import { autoSaveHelpers, sleep } from "../expect/autosave.mjs";
 import { freePort } from "../driver/free-port.mjs";
@@ -24,6 +29,9 @@ import { freePort } from "../driver/free-port.mjs";
 const SETTLE_DELAY = 3000;
 const AREA_SELECTION_DELAY = 1500;
 const BATCH_PAGE = "src/ui/pages/batch-save-urls.html";
+const ERROR_BAR_TAG_NAME = "singlefile-error-bar";
+const UPLOAD_DELAY = 6000;
+const UPLOAD_TIMEOUT = 15000;
 const BADGE_TIMEOUT = 15000;
 const BADGE_POLL_DELAY = 250;
 const PRESS_ESCAPE = "[\"keydown\", \"keyup\"].forEach(type => dispatchEvent(new KeyboardEvent(type, { key: \"Escape\", bubbles: true, cancelable: true })))";
@@ -85,6 +93,81 @@ export async function run({ session, fixtures, test }) {
 		}
 	});
 
+	await test("reloading a page gives up its save and it can be saved again", async () => {
+		clearDownloads(session.downloadDir);
+		const { context } = await session.session.send("browsingContext.create", { type: "tab" });
+		try {
+			await session.navigate(context, fixtures.url("pending-image.html"), { wait: "interactive" });
+			await session.dispatch("save-page");
+			await sleep(SETTLE_DELAY);
+			if (!await pendingSavesProblem()) {
+				return "the page was not being saved when it was reloaded";
+			}
+			await session.session.send("browsingContext.reload", { context, wait: "interactive" });
+			await sleep(SETTLE_DELAY);
+			const problem = await pendingSavesProblem();
+			if (problem) {
+				return problem;
+			}
+			if (await session.evaluate(context, "Boolean(document.querySelector(\"" + ERROR_BAR_TAG_NAME + "\"))")) {
+				return "an error is displayed in the reloaded page";
+			}
+			await session.navigate(context, fixtures.url("simple.html"));
+			await session.activate(context);
+			await session.dispatch("save-page");
+			await waitForDownload(session.downloadDir);
+		} finally {
+			await session.closeTab(context);
+		}
+	});
+
+	await test("a page left during its upload is uploaded to the end", async () => {
+		let uploading, uploaded;
+		const server = createServer((request, response) => {
+			response.setHeader("access-control-allow-origin", "*");
+			response.setHeader("access-control-allow-headers", "*");
+			response.setHeader("access-control-allow-methods", "*");
+			request.resume();
+			if (request.method == "PUT") {
+				uploading = true;
+				setTimeout(() => {
+					uploaded = !response.destroyed;
+					response.writeHead(201).end();
+				}, UPLOAD_DELAY);
+			} else {
+				response.writeHead(request.method == "OPTIONS" ? 200 : 404).end();
+			}
+		});
+		await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+		await session.closeTab(await session.importSettings({
+			saveWithWebDAV: true,
+			webDAVURL: "http://127.0.0.1:" + server.address().port + "/",
+			webDAVUser: "user",
+			webDAVPassword: "password"
+		}));
+		const context = await session.openTab(fixtures.url("simple.html"));
+		try {
+			await session.dispatch("save-page");
+			if (!await waitUntil(() => uploading)) {
+				return "the page was not uploaded";
+			}
+			await session.navigate(context, fixtures.url("rich.html"));
+			if (uploaded !== undefined) {
+				return "the upload ended before the page was left";
+			}
+			if (!await waitUntil(() => uploaded !== undefined) || !uploaded) {
+				return "the upload was interrupted";
+			}
+			await sleep(SETTLE_DELAY);
+			return await pendingSavesProblem();
+		} finally {
+			await session.closeTab(context);
+			await session.closeTab(await session.importSettings({}));
+			server.closeAllConnections();
+			server.close();
+		}
+	});
+
 	if (process.env.SF_FAILED_SAVE_PROBE) {
 		let failedContext;
 		await test("a save whose capture throws leaves nothing pending", async () => {
@@ -115,6 +198,14 @@ export async function run({ session, fixtures, test }) {
 			await session.closeTab(failedContext);
 			return savedPath ? undefined : "the page was not saved after the failed saves";
 		});
+	}
+
+	async function waitUntil(condition) {
+		const deadline = Date.now() + UPLOAD_TIMEOUT;
+		while (!condition() && Date.now() < deadline) {
+			await sleep(BADGE_POLL_DELAY);
+		}
+		return condition();
 	}
 
 	// the polyfill of the Chromium build has no getBadgeText, hence the native API there
