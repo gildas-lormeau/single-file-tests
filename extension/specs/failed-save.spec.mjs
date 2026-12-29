@@ -5,7 +5,13 @@
 // "processing" in the page of the pending saves and one slot of the parallel saves taken, until
 // the tab was reloaded or closed.
 //
-// Level 3 because the result is read in SingleFile's own page, the list of the pending saves.
+// A batch of URLs opens a tab for each page. When SingleFile cannot run in one of them, here because
+// nothing answers at the address, the tab stays open and its button has to say that the page cannot
+// be saved, as it does for a save started from the button. It used to show the save as starting
+// until the tab was closed (seen in 1.51.1, there since 2020).
+//
+// Level 3 because the result is read in SingleFile's own page, the list of the pending saves, and
+// because the batch is started and the button is read from a page of the extension.
 //
 // A page cannot make the capture throw. The tests of that case need builds whose `processPage`
 // throws on a URL holding `sf-probe-throw`, given with SF_EXTENSION_FIREFOX and
@@ -13,9 +19,13 @@
 
 import { waitForDownload, clearDownloads, listDownloads } from "../expect/saved-page.mjs";
 import { autoSaveHelpers, sleep } from "../expect/autosave.mjs";
+import { freePort } from "../driver/free-port.mjs";
 
 const SETTLE_DELAY = 3000;
 const AREA_SELECTION_DELAY = 1500;
+const BATCH_PAGE = "src/ui/pages/batch-save-urls.html";
+const BADGE_TIMEOUT = 15000;
+const BADGE_POLL_DELAY = 250;
 const PRESS_ESCAPE = "[\"keydown\", \"keyup\"].forEach(type => dispatchEvent(new KeyboardEvent(type, { key: \"Escape\", bubbles: true, cancelable: true })))";
 
 export const name = "failed-save";
@@ -50,6 +60,31 @@ export async function run({ session, fixtures, test }) {
 		return saved ? "a page was saved with nothing selected" : problem;
 	});
 
+	await test("a batch shows a page that cannot be saved as blocked and saves the next one", async () => {
+		clearDownloads(session.downloadDir);
+		const unreachableURL = "http://localhost:" + await freePort() + "/";
+		const context = await session.openTab(session.singlefileURL(BATCH_PAGE));
+		try {
+			const urls = [unreachableURL, fixtures.url("simple.html")];
+			await session.evaluate(context, "browser.runtime.sendMessage({ method: \"downloads.saveUrls\", urls: " + JSON.stringify(urls) + " }).then(() => true)");
+			await waitForDownload(session.downloadDir);
+			const expectedBadge = await session.evaluate(context, "browser.i18n.getMessage(\"buttonBlockedBadge\")");
+			const deadline = Date.now() + BADGE_TIMEOUT;
+			let badge;
+			do {
+				await sleep(BADGE_POLL_DELAY);
+				badge = await readBadge(context, unreachableURL);
+			} while (badge != expectedBadge && Date.now() < deadline);
+			if (badge != expectedBadge) {
+				return "the button of the tab shows " + JSON.stringify(badge) + ", expected " + JSON.stringify(expectedBadge);
+			}
+			return await pendingSavesProblem();
+		} finally {
+			await session.closeTabsShowing(unreachableURL);
+			await session.closeTab(context);
+		}
+	});
+
 	if (process.env.SF_FAILED_SAVE_PROBE) {
 		let failedContext;
 		await test("a save whose capture throws leaves nothing pending", async () => {
@@ -80,5 +115,14 @@ export async function run({ session, fixtures, test }) {
 			await session.closeTab(failedContext);
 			return savedPath ? undefined : "the page was not saved after the failed saves";
 		});
+	}
+
+	// the polyfill of the Chromium build has no getBadgeText, hence the native API there
+	function readBadge(context, url) {
+		return session.evaluate(context, "(async () => { " +
+			"const action = globalThis.chrome && chrome.action ? chrome.action : browser.browserAction; " +
+			"const tabs = await browser.tabs.query({}); " +
+			"const tab = tabs.find(tab => (tab.url || tab.pendingUrl || \"\").startsWith(" + JSON.stringify(url) + ")); " +
+			"return tab ? action.getBadgeText({ tabId: tab.id }) : \"no tab\"; })()");
 	}
 }

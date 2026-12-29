@@ -293,6 +293,10 @@ without a file kept its task. A page cannot make the capture throw, so the tests
 only with `SF_FAILED_SAVE_PROBE=1` and builds whose `processPage` throws on a URL holding
 `sf-probe-throw`, given with `SF_EXTENSION_FIREFOX` and `SF_EXTENSION_CHROMIUM`.
 
+It also saves a batch of two URLs, the first at an address where nothing answers, and reads the
+badge of the button in the tab left open. It fails on the extensions up to 1.51.1, where the
+button showed a save that was starting instead of a page that cannot be saved.
+
 The sandboxed frame grades the frame-tree protocol rather than the saver. Its origin is
 opaque, so `contentDocument` is null and the only source the parent has on its own is the
 `srcdoc` attribute, which no script has run against. The frame's inline script rewrites a
