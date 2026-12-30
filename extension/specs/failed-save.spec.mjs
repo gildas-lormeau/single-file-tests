@@ -13,6 +13,7 @@
 // A page left or reloaded during its save takes the content script with it. The save is given up,
 // without an error: reloading the tab is also a way to stop SingleFile. When the page was already
 // handed over to the background script, which is uploading it, the save goes on to its end instead.
+// Closing the tab does the same: it used to stop the upload without a message until 1.51.1.
 //
 // Two ways of cancelling did not work until 1.51.1. A page of a batch cancelled while its tab was
 // loading was saved all the same. A save cancelled with Escape while a download was stuck never
@@ -179,52 +180,60 @@ export async function run({ session, fixtures, test }) {
 		}
 	});
 
-	await test("a page left during its upload is uploaded to the end", async () => {
-		let uploading, uploaded;
-		const server = createServer((request, response) => {
-			response.setHeader("access-control-allow-origin", "*");
-			response.setHeader("access-control-allow-headers", "*");
-			response.setHeader("access-control-allow-methods", "*");
-			request.resume();
-			if (request.method == "PUT") {
-				uploading = true;
-				setTimeout(() => {
-					uploaded = !response.destroyed;
-					response.writeHead(201).end();
-				}, UPLOAD_DELAY);
-			} else {
-				response.writeHead(request.method == "OPTIONS" ? 200 : 404).end();
+	for (const [testName, closed, leavePage] of [
+		["a page left during its upload is uploaded to the end", false, context => session.navigate(context, fixtures.url("rich.html"))],
+		["a page is uploaded to the end when its tab is closed", true, context => session.closeTab(context)]
+	]) {
+		await test(testName, async () => {
+			let uploading, uploaded, contextClosed;
+			const server = createServer((request, response) => {
+				response.setHeader("access-control-allow-origin", "*");
+				response.setHeader("access-control-allow-headers", "*");
+				response.setHeader("access-control-allow-methods", "*");
+				request.resume();
+				if (request.method == "PUT") {
+					uploading = true;
+					setTimeout(() => {
+						uploaded = !response.destroyed;
+						response.writeHead(201).end();
+					}, UPLOAD_DELAY);
+				} else {
+					response.writeHead(request.method == "OPTIONS" ? 200 : 404).end();
+				}
+			});
+			await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+			await session.closeTab(await session.importSettings({
+				saveWithWebDAV: true,
+				webDAVURL: "http://127.0.0.1:" + server.address().port + "/",
+				webDAVUser: "user",
+				webDAVPassword: "password"
+			}));
+			const context = await session.openTab(fixtures.url("simple.html"));
+			try {
+				await session.dispatch("save-page");
+				if (!await waitUntil(() => uploading)) {
+					return "the page was not uploaded";
+				}
+				await leavePage(context);
+				contextClosed = closed;
+				if (uploaded !== undefined) {
+					return "the upload ended before the page was left";
+				}
+				if (!await waitUntil(() => uploaded !== undefined) || !uploaded) {
+					return "the upload was interrupted";
+				}
+				await sleep(SETTLE_DELAY);
+				return await pendingSavesProblem();
+			} finally {
+				if (!contextClosed) {
+					await session.closeTab(context);
+				}
+				await session.closeTab(await session.importSettings({}));
+				server.closeAllConnections();
+				server.close();
 			}
 		});
-		await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-		await session.closeTab(await session.importSettings({
-			saveWithWebDAV: true,
-			webDAVURL: "http://127.0.0.1:" + server.address().port + "/",
-			webDAVUser: "user",
-			webDAVPassword: "password"
-		}));
-		const context = await session.openTab(fixtures.url("simple.html"));
-		try {
-			await session.dispatch("save-page");
-			if (!await waitUntil(() => uploading)) {
-				return "the page was not uploaded";
-			}
-			await session.navigate(context, fixtures.url("rich.html"));
-			if (uploaded !== undefined) {
-				return "the upload ended before the page was left";
-			}
-			if (!await waitUntil(() => uploaded !== undefined) || !uploaded) {
-				return "the upload was interrupted";
-			}
-			await sleep(SETTLE_DELAY);
-			return await pendingSavesProblem();
-		} finally {
-			await session.closeTab(context);
-			await session.closeTab(await session.importSettings({}));
-			server.closeAllConnections();
-			server.close();
-		}
-	});
+	}
 
 	if (process.env.SF_FAILED_SAVE_PROBE) {
 		let failedContext;
