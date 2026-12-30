@@ -21,32 +21,48 @@ import { startFixtureServer } from "./fixtures/server.mjs";
 
 const SPECS_DIR = fileURLToPath(new URL("./specs", import.meta.url));
 
-// Rough duration of the slow specs, in seconds, measured on a CI runner. It only serves
-// to split the specs into groups of similar length for --shard: a wrong or missing
-// figure makes a group slower, it never drops a spec. Add a spec here when it takes
-// more than about 15 seconds.
+// Rough duration of the slow specs, in seconds, measured on the CI runners on 2026-12-30. It only
+// serves to split the specs into groups of similar length for --shard: a wrong or missing figure
+// makes a group slower, it never drops a spec. Add a spec here when it takes more than about 8
+// seconds. A spec that is much longer in one browser, often because it only has tests for that one,
+// gets a figure for each.
 const SPEC_WEIGHTS = {
-	"autosave": 120,
-	"archive-builder": 64,
-	"proof": 87,
-	"pending-pause": 60,
-	"proofs-page": 60,
-	"autosave-tabs": 55,
-	"autosave-navigation": 44,
-	"selection-in-shadow-root": 40,
-	"tabs-archive": 41,
+	"autosave": 112,
+	"proof": 92,
+	"failed-save": 76,
+	"proofs-page": 67,
+	"autosave-tabs": { firefox: 64, chromium: 36 },
+	"pending-pause": { firefox: 18, chromium: 59 },
+	"pending-resources": 51,
+	"selection-in-shadow-root": 41,
+	"archive-builder": 38,
+	"autosave-navigation": 36,
 	"options": 34,
-	"cancelled-download": 29,
+	"autosave-discard": { firefox: 13, chromium: 35 },
+	"cancelled-download": { firefox: 1, chromium: 30 },
+	"tabs-archive": 28,
 	"bom": 26,
-	"pending-resources": 55,
-	"failed-save": 45,
-	"filename": 20,
-	"proof-private": 20,
-	"autosave-dates": 20,
-	"autosave-discard": 18,
-	"undated-archive": 17
+	"print-stylesheets": 20,
+	"autosave-dates": 19,
+	"undated-archive": 18,
+	"filename": 17,
+	"tab-group-archive": 14,
+	"infobar-prompt": 13,
+	"recorded-characters": 13,
+	"tabs-archive-states": 13,
+	"infobar-display": 13,
+	"proof-private": { firefox: 13, chromium: 1 },
+	"capture-page": 12,
+	"singlefile-variables": 11,
+	"selection-cancel": 10,
+	"capture-refused": 9,
+	"csp": 9,
+	"rest-form-api": 9,
+	"invalid-rules": 8,
+	"linked-images": 8,
+	"referrer-permission": { firefox: 9, chromium: 4 }
 };
-const DEFAULT_SPEC_WEIGHT = 8;
+const DEFAULT_SPEC_WEIGHT = 4;
 // Measured on a MacBook Pro M2 on 2026-12-05, both browsers, every spec: 405 seconds with three
 // groups for one browser and then three for the other, 214 seconds with the six at the same time.
 const DEFAULT_SHARD_COUNT = 3;
@@ -253,7 +269,10 @@ function selectSpecs() {
 		console.log("FAILED: --shard expects i/n with 1 <= i <= n, got " + options.shard);
 		process.exit(1);
 	}
-	const weight = name => SPEC_WEIGHTS[name.replace(/\.spec\.mjs$/, "")] || DEFAULT_SPEC_WEIGHT;
+	const weight = name => {
+		const specWeight = SPEC_WEIGHTS[name.replace(/\.spec\.mjs$/, "")] || DEFAULT_SPEC_WEIGHT;
+		return typeof specWeight == "number" ? specWeight : browsers.reduce((total, browserName) => total + specWeight[browserName], 0) / browsers.length;
+	};
 	const groups = Array.from({ length: count }, () => ({ names: [], weight: 0 }));
 	[...names].sort((first, second) => weight(second) - weight(first) || (first < second ? -1 : 1)).forEach(name => {
 		const group = groups.reduce((shortest, candidate) => candidate.weight < shortest.weight ? candidate : shortest);
