@@ -309,7 +309,9 @@ It also saves a batch of two URLs, the first at an address where nothing answers
 badge of the button in the tab left open. It fails on the extensions up to 1.51.1, where the
 button showed a save that was starting instead of a page that cannot be saved.
 The last cases reload a page during its save, which has to leave nothing pending, and leave a page
-during its upload to a slow WebDAV server, which has to go on to its end.
+during its upload to a slow WebDAV server, which has to go on to its end. Two more cancel a save: a
+page of a batch while it is loading, which must not be saved, and a page with a stuck image, which has
+to be saved when it is asked again. Both fail on the extensions up to 1.51.1.
 
 The sandboxed frame grades the frame-tree protocol rather than the saver. Its origin is
 opaque, so `contentDocument` is null and the only source the parent has on its own is the

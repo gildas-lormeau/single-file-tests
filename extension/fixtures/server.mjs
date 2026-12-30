@@ -28,6 +28,10 @@ const NO_CONTENT_PATH = "/no-content";
 const PENDING_PATH = "/pending.js";
 // the image for the case where that is the point: SingleFile waits for it as the page does
 const PENDING_IMAGE_PATH = "/pending.png";
+// an image that comes late the first time only: the page goes on loading for a while, and SingleFile
+// gets it at once when it asks for it. The query keeps the uses apart.
+const LATE_PATH = "/late.png";
+const LATE_DELAY = 4000;
 // a resource that has moved: the answer sends the browser to the path given in "to"
 const REDIRECT_PATH = "/redirect";
 
@@ -35,15 +39,17 @@ export { startFixtureServer };
 
 // only & and < can end the title element or start a reference; everything else has to
 // reach the document byte for byte, because the filename is derived from it
-function titledPage(title, pending) {
+function titledPage(title, pending, late) {
 	const escaped = title.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 	return "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>" + escaped
 		+ "</title>\n</head>\n<body>\n<h1 id=\"marker\">FUNCTIONAL_FIXTURE_MARKER</h1>\n"
-		+ (pending ? "<script async src=\"" + PENDING_PATH + "\"></script>\n" : "") + "</body>\n</html>\n";
+		+ (pending ? "<script async src=\"" + PENDING_PATH + "\"></script>\n" : "")
+		+ (late ? "<img src=\"" + LATE_PATH + "?" + encodeURIComponent(title) + "\">\n" : "") + "</body>\n</html>\n";
 }
 
 function startFixtureServer() {
 	const pendingResponses = new Set();
+	const lateURLs = new Set();
 	const server = createServer((request, response) => {
 		const url = new URL(request.url, "http://127.0.0.1");
 		// a policy passed in the query lets one fixture be served under many CSPs
@@ -60,13 +66,19 @@ function startFixtureServer() {
 			response.on("close", () => pendingResponses.delete(response));
 			return;
 		}
+		if (url.pathname == LATE_PATH) {
+			const delay = lateURLs.has(request.url) ? 0 : LATE_DELAY;
+			lateURLs.add(request.url);
+			setTimeout(() => response.writeHead(404).end(), delay);
+			return;
+		}
 		if (url.pathname == REDIRECT_PATH) {
 			response.writeHead(302, { location: url.searchParams.get("to") || "/" }).end();
 			return;
 		}
 		if (url.pathname == TITLED_PATH) {
 			response.writeHead(200, { ...extraHeaders, "content-type": CONTENT_TYPES[".html"] });
-			response.end(titledPage(url.searchParams.get("title") || "", url.searchParams.has("pending")));
+			response.end(titledPage(url.searchParams.get("title") || "", url.searchParams.has("pending"), url.searchParams.has("late")));
 			return;
 		}
 		// normalize before joining so a crafted path cannot escape the fixtures directory
@@ -98,6 +110,8 @@ function startFixtureServer() {
 				titledURL: title => origin + TITLED_PATH + "?title=" + encodeURIComponent(title),
 				// the same page, with a script that is never received: it never finishes loading
 				pendingTitledURL: title => origin + TITLED_PATH + "?pending&title=" + encodeURIComponent(title),
+				// the same page, with an image that delays the end of its loading
+				lateTitledURL: title => origin + TITLED_PATH + "?late&title=" + encodeURIComponent(title),
 				noContentURL: () => origin + NO_CONTENT_PATH,
 				close: () => new Promise(done => {
 					pendingResponses.forEach(response => response.destroy());

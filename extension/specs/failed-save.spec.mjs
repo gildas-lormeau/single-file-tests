@@ -14,6 +14,10 @@
 // without an error: reloading the tab is also a way to stop SingleFile. When the page was already
 // handed over to the background script, which is uploading it, the save goes on to its end instead.
 //
+// Two ways of cancelling did not work until 1.51.1. A page of a batch cancelled while its tab was
+// loading was saved all the same. A save cancelled with Escape while a download was stuck never
+// ended, and nothing happened when the tab was saved again.
+//
 // Level 3 because the result is read in SingleFile's own page, the list of the pending saves, and
 // because the batch is started and the button is read from a page of the extension.
 //
@@ -34,6 +38,9 @@ const UPLOAD_DELAY = 6000;
 const UPLOAD_TIMEOUT = 15000;
 const BADGE_TIMEOUT = 15000;
 const BADGE_POLL_DELAY = 250;
+const ESCAPE = String.fromCharCode(0xE00C);
+const LOADING_DELAY = 1000;
+const LATE_SAVE_DELAY = 13000;
 const PRESS_ESCAPE = "[\"keydown\", \"keyup\"].forEach(type => dispatchEvent(new KeyboardEvent(type, { key: \"Escape\", bubbles: true, cancelable: true })))";
 
 export const name = "failed-save";
@@ -113,6 +120,57 @@ export async function run({ session, fixtures, test }) {
 				return "an error is displayed in the reloaded page";
 			}
 			await session.navigate(context, fixtures.url("simple.html"));
+			await session.activate(context);
+			await session.dispatch("save-page");
+			await waitForDownload(session.downloadDir);
+		} finally {
+			await session.closeTab(context);
+		}
+	});
+
+	await test("a page of a batch cancelled while it is loading is not saved", async () => {
+		const context = await session.openTab(session.singlefileURL(BATCH_PAGE));
+		try {
+			// the control comes first: the same page is saved within the delay when nobody cancels it
+			for (const cancelled of [false, true]) {
+				clearDownloads(session.downloadDir);
+				const url = fixtures.lateTitledURL(cancelled ? "cancelled while loading" : "saved after loading");
+				await session.evaluate(context, "browser.runtime.sendMessage({ method: \"downloads.saveUrls\", urls: " + JSON.stringify([url]) + " }).then(() => true)");
+				await sleep(LOADING_DELAY);
+				if (cancelled) {
+					await session.evaluate(context, "browser.runtime.sendMessage({ method: \"downloads.cancelAll\" }).then(() => true)");
+				}
+				await sleep(LATE_SAVE_DELAY);
+				const saved = listDownloads(session.downloadDir).length;
+				if (saved == cancelled) {
+					return cancelled ? "the cancelled page was saved" : "the page was not saved in time without cancelling it";
+				}
+			}
+			return await pendingSavesProblem();
+		} finally {
+			await session.closeTabsShowing("late&title");
+			await session.closeTab(context);
+		}
+	});
+
+	await test("a page is saved again after Escape ended a save with a stuck download", async () => {
+		clearDownloads(session.downloadDir);
+		const { context } = await session.session.send("browsingContext.create", { type: "tab" });
+		try {
+			await session.navigate(context, fixtures.url("pending-image.html"), { wait: "interactive" });
+			await session.dispatch("save-page");
+			await sleep(SETTLE_DELAY);
+			if (!await pendingSavesProblem()) {
+				return "the page was not being saved when Escape was pressed";
+			}
+			await session.activate(context);
+			await session.pressKey(context, ESCAPE);
+			await sleep(LOADING_DELAY);
+			if (await pendingSavesProblem()) {
+				return "Escape did not cancel the save";
+			}
+			// without the image that blocks it, the same tab has to be saved
+			await session.evaluate(context, "document.querySelector(\"#pending\").remove()");
 			await session.activate(context);
 			await session.dispatch("save-page");
 			await waitForDownload(session.downloadDir);
