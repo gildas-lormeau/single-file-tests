@@ -9,7 +9,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { connectBiDi } from "./bidi.mjs";
-import { freePort } from "./free-port.mjs";
 
 const CHROME_CANDIDATES = [
 	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -38,8 +37,9 @@ async function launchChromium({ downloadDir, headless = true }) {
 		profile: { default_content_setting_values: { automatic_downloads: 1 } }
 	}));
 
-	const port = await freePort();
-	const driverProcess = spawn(driverBinary, ["--port=" + port, "--allowed-ips="], { stdio: ["ignore", "pipe", "pipe"] });
+	// chromedriver chooses the port: one chosen here can be taken by another process before
+	// chromedriver opens it, which happened with several browsers starting at once (2026-12-30)
+	const driverProcess = spawn(driverBinary, ["--port=0", "--allowed-ips="], { stdio: ["ignore", "pipe", "pipe"] });
 	// chromedriver owns the browser process, so killing it takes the whole Chrome tree with it
 	guardProcess(driverProcess);
 	guardDirectory(userDataDir);
@@ -63,8 +63,9 @@ async function launchChromium({ downloadDir, headless = true }) {
 		args.unshift("--no-sandbox", "--disable-dev-shm-usage");
 	}
 
-	let sessionId, browserPid;
+	let port, sessionId, browserPid;
 	try {
+		port = await getDriverPort(driverProcess, () => driverLog);
 		const created = await createSession(port, binary, args);
 		sessionId = created.sessionId;
 		// Chrome is a child of chromedriver, not of this process, so its pid is the only
@@ -114,6 +115,18 @@ async function launchChromium({ downloadDir, headless = true }) {
 	}
 }
 
+async function getDriverPort(driverProcess, getLog) {
+	const deadline = Date.now() + 30000;
+	while (Date.now() < deadline && driverProcess.exitCode === null) {
+		const match = /started successfully on port (\d+)/.exec(getLog());
+		if (match) {
+			return Number(match[1]);
+		}
+		await new Promise(resolve => setTimeout(resolve, 50));
+	}
+	throw new Error(driverProcess.exitCode === null ? "chromedriver did not give its port" : "chromedriver ended with the code " + driverProcess.exitCode);
+}
+
 async function createSession(port, binary, args) {
 	const deadline = Date.now() + 30000;
 	let lastBody;
@@ -146,7 +159,7 @@ async function createSession(port, binary, args) {
 			await new Promise(resolve => setTimeout(resolve, 300));
 		}
 	}
-	throw new Error("chromedriver refused the BiDi session: " + JSON.stringify(lastBody).slice(0, 500));
+	throw new Error("chromedriver refused the BiDi session: " + String(JSON.stringify(lastBody)).slice(0, 500));
 }
 
 // A process that has ended but was not reaped yet still has a pid, so the state is read:
