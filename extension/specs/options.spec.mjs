@@ -15,11 +15,16 @@ const INSERT_CSP_CHECKBOX = "#insertMetaCSPInput";
 const REMOVE_SAVED_DATE_CHECKBOX = "#removeInfobarSavedDateInput";
 const BLOCK_IMAGES_CHECKBOX = "#blockImagesInput";
 const LINK_BLOCKED_IMAGES_CHECKBOX = "#linkBlockedImagesInput";
+const USER_SCRIPT_CHECKBOX = "#userScriptEnabledInput";
+const USER_SCRIPT_MARKER = "USER_SCRIPT_MARKER";
+const USER_SCRIPT = "dispatchEvent(new CustomEvent(\"single-file-user-script-init\"));" +
+	"addEventListener(\"single-file-on-before-capture-request\", () => document.body.append(" +
+	"Object.assign(document.createElement(\"p\"), { textContent: [\"USER\", \"SCRIPT\", \"MARKER\"].join(\"_\") })))";
 const REMOTE_IMAGES_POLICY = /img-src [^;]*http: https:;/;
 const LOGO_SOURCE = /<img[^>]*id="?logo"?[^>]*src="?([^" >]*)/;
 // the options page is one long column of collapsed sections; a headless window is far
 // too short for it, and a pointer aimed below the fold silently hits something else
-const OPTIONS_VIEWPORT = { width: 1200, height: 4000 };
+const OPTIONS_VIEWPORT = { width: 1200, height: 12000 };
 
 export const name = "options";
 export const level = 2;
@@ -131,6 +136,26 @@ export async function run({ session, fixtures, test }) {
 		}
 		return problems.join("; ") || undefined;
 	});
+
+	// The page of the test plays the part of the user script: it uses the same events, which is also
+	// why the option is unchecked by default. The script adds a paragraph when SingleFile calls it, and
+	// the saved file tells whether it did.
+	await test("a user script is ignored by default", async () => {
+		const content = await saveWithUserScript(session, fixtures);
+		return content.includes(USER_SCRIPT_MARKER) ? "the script ran although the option is unchecked" : undefined;
+	});
+
+	await test("a user script runs before the save once its option is checked", async () => {
+		await toggle(session, options, USER_SCRIPT_CHECKBOX);
+		const content = await saveWithUserScript(session, fixtures);
+		return content.includes(USER_SCRIPT_MARKER) ? undefined : "the script did not run";
+	});
+
+	await test("unchecking the option ignores the user script again", async () => {
+		await toggle(session, options, USER_SCRIPT_CHECKBOX);
+		const content = await saveWithUserScript(session, fixtures);
+		return content.includes(USER_SCRIPT_MARKER) ? "the script ran although the option was unchecked" : undefined;
+	});
 }
 
 function logoSource(content) {
@@ -152,6 +177,14 @@ async function toggle(session, context, selector) {
 	await session.click(context, selector);
 	// the change handler writes to storage asynchronously
 	await settle();
+}
+
+async function saveWithUserScript(session, fixtures) {
+	clearDownloads(session.downloadDir);
+	const context = await session.openTab(fixtures.url("simple.html"));
+	await session.evaluate(context, USER_SCRIPT);
+	await session.dispatch("save-page");
+	return readSavedPage(await waitForDownload(session.downloadDir));
 }
 
 async function saveFixture(session, fixtures, pageName = "simple.html") {
